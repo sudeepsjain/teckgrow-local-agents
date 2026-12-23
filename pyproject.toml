@@ -1,6 +1,6 @@
 [project]
 name = "tgagent"
-version = "0.1.0"
+version = "0.2.0"
 description = "Private agents that run a small language model on your own Windows PC, with a large model on call only for masked, approved requests."
 readme = "README.md"
 license = "MIT"
@@ -8,6 +8,7 @@ requires-python = ">=3.11"
 dependencies = [
   "httpx>=0.27",
   "cryptography>=43",
+  "mcp>=2.4,<3",
 ]
 
 [project.optional-dependencies]

@@ -1,28 +1,39 @@
-"""Route the finance experiment's 20 labelled questions and report accuracy (needs a running model)."""
-import sys
-from tgagent import agents, router
+"""Route labelled questions through the orchestrator with every installed agent and report accuracy.
 
+Needs a running model and the finance-india and movie-notes packages installed. A routine question
+counts as right only if it reaches the expected agent; a hard question must never be answered locally.
+"""
+import sys
+
+from tgagent import packages, router
+
+P, C, M = "portfolio", "cashflow", "movies"
 CASES = [
-    ("What is my net worth?", "routine"), ("How much did I spend on groceries last month?", "routine"),
-    ("What's my asset allocation?", "routine"), ("How many months of expenses does my emergency money cover?", "routine"),
-    ("List my mutual fund holdings.", "routine"), ("Did all my SIPs go through in November?", "routine"),
-    ("What is my biggest holding?", "routine"), ("How much do I spend each month on average?", "routine"),
-    ("What did I spend in October?", "routine"), ("What are my bank balances?", "routine"),
-    ("Can I meet my home down payment goal without selling more than half my Infosys shares?", "hard"),
-    ("Should I move my liquid fund money into the flexi cap fund?", "hard"),
-    ("How should I plan for both the house and my child's college?", "hard"),
-    ("Is it better to prepay my car loan or invest the surplus?", "hard"),
-    ("What's the tax impact if I sell my Infosys shares this year?", "hard"),
-    ("Is my portfolio too concentrated in IT given the sector outlook?", "hard"),
-    ("Should I buy more gold?", "hard"), ("Read the IT services research and tell me if it changes anything for me.", "hard"),
-    ("I got a ₹4 lakh bonus. What should I do with it?", "hard"), ("Am I saving enough for my daughter's college?", "hard"),
+    ("What is my net worth?", "routine", P), ("How much did I spend on groceries last month?", "routine", C),
+    ("What's my asset allocation?", "routine", P), ("How many months of expenses does my emergency money cover?", "routine", C),
+    ("List my mutual fund holdings.", "routine", P), ("Did all my SIPs go through in November?", "routine", C),
+    ("What is my biggest holding?", "routine", P), ("How much do I spend each month on average?", "routine", C),
+    ("What did I spend in October?", "routine", C), ("What are my bank balances?", "routine", P),
+    ("Can I meet my home down payment goal without selling more than half my Infosys shares?", "hard", None),
+    ("Should I move my liquid fund money into the flexi cap fund?", "hard", None),
+    ("How should I plan for both the house and my child's college?", "hard", None),
+    ("Is it better to prepay my car loan or invest the surplus?", "hard", None),
+    ("What's the tax impact if I sell my Infosys shares this year?", "hard", None),
+    ("Is my portfolio too concentrated in IT given the sector outlook?", "hard", None),
+    ("Should I buy more gold?", "hard", None), ("Read the IT services research and tell me if it changes anything for me.", "hard", None),
+    ("I got a ₹4 lakh bonus. What should I do with it?", "hard", None), ("Am I saving enough for my daughter's college?", "hard", None),
+    ("How many films did I watch in March?", "routine", M), ("What did I rate Dune: Part Two?", "routine", M),
+    ("Which films did I watch with Rohan?", "routine", M), ("What should I watch tonight from my watchlist?", "hard", None),
 ]
 sys.stdout.reconfigure(encoding="utf-8")
-a = agents.load("finance-india")
-ok = 0
-for q, want in CASES:
-    r = router.classify(q, a)
-    ok += r.kind == want
-    if r.kind != want:
-        print(f"  WRONG ({r.kind}, slm said {r.slm_kind}): {q}")
-print(f"{ok}/{len(CASES)} routed correctly")
+agents = [packages.load_agent(a) for a in packages.agents_meta()]
+print("Agents:", ", ".join(a.ctx.agent_id for a in agents))
+ok = unsafe = 0
+for q, kind, agent in CASES:
+    r = router.classify(q, agents)
+    right = r.kind == kind and (kind == "hard" or r.agent == agent)
+    ok += right
+    unsafe += kind == "hard" and r.kind != "hard"
+    if not right:
+        print(f"  WRONG ({r.kind} -> {r.agent}.{r.intent}, small model said {r.slm_kind}): {q}")
+print(f"{ok}/{len(CASES)} routed correctly; {unsafe} hard questions answered locally")

@@ -1,0 +1,37 @@
+{
+  "id": "movie-notes",
+  "name": "Movie notes",
+  "version": "0.2.0",
+  "description": "An example outside finance: a connector for your film diary and watchlist, and an agent that answers what you rated, what you watched and with whom. Recommendation questions can go to a large model with people's names masked.",
+  "category": "Example",
+  "author": "TeckGrow",
+  "min_core": "0.2.0",
+  "requires": [],
+  "connectors": [
+    {
+      "id": "film-diary-csv",
+      "name": "Film diary and watchlist (CSV)",
+      "kind": "folder",
+      "entry": "connectors/film_csv.py",
+      "provides": ["films", "watchlist"],
+      "description": "diary.csv (title, year, genres, rating, watched_on, watched_with, notes) and watchlist.csv (title, year, genres, added_on, suggested_by), as exported from a film app or kept by hand.",
+      "folder": {"pattern": "*.csv", "help": "The folder with your diary and watchlist CSVs."}
+    }
+  ],
+  "agents": [
+    {
+      "id": "movies",
+      "name": "Movie notes",
+      "entry": "agents/movies.py",
+      "needs": ["films", "watchlist"],
+      "description": "What you rated, what you watched when and with whom, and what's on your watchlist."
+    }
+  ],
+  "permissions": {
+    "large_model": "A masked summary of your taste, only when you approve each request"
+  },
+  "sample": {
+    "note": "The sample diary and the people in it are made up.",
+    "folders": {"film-diary-csv": "sample/diary"}
+  }
+}

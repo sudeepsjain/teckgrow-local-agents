@@ -10,6 +10,7 @@ import json
 import mimetypes
 import os
 import secrets
+import subprocess
 import sys
 import threading
 import traceback
@@ -19,7 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .. import __version__, agents, hardware, paths, pipeline, plan, runtime, selftest, slm
+from .. import (__version__, audit, connections, hardware, mcp_link, packages, paths, pipeline, plan, runtime,
+               selftest, slm)
 from ..artifacts import MODELS, RUNTIMES
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -77,38 +79,65 @@ def do_selftest(report):
     return selftest.run(report)
 
 
-def do_agent_install(agent_id, report):
-    return agents.install(agent_id, report)
+def do_package_install(pid, report):
+    return packages.install(pid, report)
 
 
-def do_ingest(agent_id, options, report):
-    report("Reading your files and sorting transactions with the small model…")
-    return agents.load(agent_id).ingest(options)
+def do_samples(pid, report):
+    report("Adding the made-up sample sources and reading them…")
+    return connections.add_samples(pid, report)
 
 
-def do_ask(agent_id, question, report):
+def do_refresh(conn_id, options, report):
+    return connections.refresh(conn_id, options, report)
+
+
+def do_ask(question, agent_id, report):
     report("The small model is reading your question…")
-    return pipeline.answer(agents.load(agent_id), question)
+    return pipeline.answer(question, agent_id=agent_id or None)
 
 
-def do_send(agent_id, pending_id, report):
+def do_send(pending_id, report):
     report("Sending the masked request…")
-    return pipeline.send(agents.load(agent_id), pending_id)
+    return pipeline.send(pending_id)
+
+
+def pick_folder() -> str:
+    """The Windows folder picker, run in its own process so it can't block the server."""
+    if sys.platform != "win32":
+        return ""
+    ps = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+          "$d.Description = 'Choose the folder this source reads'; $d.ShowNewFolderButton = $false; "
+          "$f = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; "
+          "if ($d.ShowDialog($f) -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }")
+    r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True,
+                       timeout=600, creationflags=0x08000000)
+    return r.stdout.strip()
 
 
 def state() -> dict:
     cfg = paths.load()
     p = cfg.get("plan")
-    inst = {}
+    extra = {}
     try:
-        cat = agents.catalogue().get("agents", [])
+        cat = packages.catalogue().get("packages", [])
     except Exception as e:
-        cat, inst["catalogue_error"] = [], str(e)
-    have = agents.installed()
-    for a in cat:
-        a.pop("_base", None)
-        a["installed"] = a["id"] in have
-        a["installed_version"] = have.get(a["id"], {}).get("version")
+        cat, extra["catalogue_error"] = [], str(e)
+    have = packages.installed()
+    for e in cat:
+        e.pop("_base", None)
+        e["installed"] = e["id"] in have
+        e["installed_version"] = have.get(e["id"], {}).get("version")
+        e["has_sample"] = bool((have.get(e["id"]) or {}).get("sample"))
+    ready = {a.ctx.agent_id for a in pipeline.ready_agents()} if have else set()
+    agents = []
+    for aid, m in packages.agents_meta().items():
+        a = packages.load_agent(aid)
+        agents.append({"id": aid, "name": m["name"], "package": m["package"], "needs": m["needs"],
+                       "description": m["description"], "examples": a.examples, "ready": aid in ready})
+    conns = connections.all_connections()
+    for c in conns:
+        c["live"] = connections.consent_live(c)
     out = {
         "version": __version__, "home": str(paths.HOME), "hardware": cfg.get("hardware"), "plan": p,
         "options": plan.options(cfg["hardware"]) if cfg.get("hardware") else [],
@@ -119,10 +148,12 @@ def state() -> dict:
         "running": bool(p) and runtime.is_running(cfg),
         "selftest": selftest.last(),
         "catalogue": cat,
-        "installed": {k: {**v, "inbox": str(paths.agent_data(k) / "inbox"),
-                          "has_data": (paths.agent_data(k) / "vault" / "store.enc").exists()} for k, v in have.items()},
+        "connectors": packages.connectors(),
+        "sources": conns,
+        "agents": agents,
+        "expiry_days": list(connections.EXPIRY_DAYS),
         "large_model": cfg["large_model"],
-        **inst,
+        **extra,
     }
     if p:
         out["runtime_name"] = RUNTIMES[p["runtime"]]["name"]
@@ -227,37 +258,56 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"stopped": runtime.stop()})
             if p == "/api/selftest":
                 return self._json({"job": job(do_selftest)})
-            if p == "/api/agents/install":
-                return self._json({"job": job(do_agent_install, aid)})
-            if p == "/api/agents/remove":
-                agents.remove(aid, delete_data=bool(body.get("delete_data")))
+            if p == "/api/packages/install":
+                return self._json({"job": job(do_package_install, aid)})
+            if p == "/api/packages/remove":
+                packages.remove(aid, delete_data=bool(body.get("delete_data")))
                 return self._json({"removed": aid})
-            if p == "/api/agents/sample":
-                a = agents.load(aid)
-                return self._json({"files": a.sample_data(a.ctx.inbox)})
-            if p == "/api/agents/open-inbox":
-                a = agents.load(aid)
-                if sys.platform == "win32":
-                    os.startfile(a.ctx.inbox)          # opens File Explorer on the agent's inbox
-                return self._json({"inbox": str(a.ctx.inbox)})
-            if p == "/api/agents/ingest":
-                return self._json({"job": job(do_ingest, aid, body.get("options") or {})})
-            if p == "/api/agents/audit":
-                return self._json({"audit": agents.load(aid).ctx.store.audit_tail(30)})
+            if p == "/api/packages/sample":
+                return self._json({"job": job(do_samples, aid)})
+            if p == "/api/sources/consent":
+                meta = packages.connectors().get(body.get("connector", ""))
+                if not meta:
+                    return self._json({"error": "Choose a connector."}, 400)
+                cfg = body.get("config") or {}
+                cfg.setdefault("pattern", meta.get("folder", {}).get("pattern", "*"))
+                return self._json(connections.consent_text(meta, {**cfg, "path": cfg.get("path") or "(choose a folder)"}))
+            if p == "/api/sources/add":
+                c = connections.add(body.get("connector", ""), body.get("config") or {}, label=body.get("label", ""),
+                                    expires_days=int(body.get("days") or 90))
+                return self._json(c)
+            if p == "/api/sources/refresh":
+                opts = {k: str(v) for k, v in (body.get("options") or {}).items() if v}
+                return self._json({"job": job(do_refresh, aid, opts)})
+            if p == "/api/sources/renew":
+                return self._json(connections.renew(aid, int(body.get("days") or 90)))
+            if p == "/api/sources/revoke":
+                connections.revoke(aid)
+                return self._json({"revoked": aid})
+            if p == "/api/sources/open":
+                c = connections.get(aid)
+                if c["kind"] == "folder" and sys.platform == "win32" and Path(c["config"]["path"]).is_dir():
+                    os.startfile(c["config"]["path"])          # opens File Explorer on that folder
+                return self._json({"ok": True})
+            if p == "/api/pick-folder":
+                return self._json({"path": pick_folder()})
+            if p == "/api/audit":
+                return self._json({"audit": audit.tail(int(body.get("n") or 40))})
             if p == "/api/ask":
                 q = (body.get("question") or "").strip()[:1000]
                 if not q:
                     return self._json({"error": "Type a question."}, 400)
-                return self._json({"job": job(do_ask, aid, q)})
+                return self._json({"job": job(do_ask, q, body.get("agent") or "")})
             if p == "/api/send":
-                return self._json({"job": job(do_send, aid, body.get("pending_id", ""), exclusive=False)})
+                return self._json({"job": job(do_send, body.get("pending_id", ""), exclusive=False)})
             if p == "/api/settings":
                 lm = paths.load()["large_model"]
                 if "large_model_enabled" in body:
                     lm["enabled"] = bool(body["large_model_enabled"])
                 paths.update(large_model=lm)
                 return self._json({"large_model": lm})
-        except (agents.AgentError, FileNotFoundError, RuntimeError, ValueError) as e:
+        except (packages.PackageError, connections.ConnectionError_, mcp_link.NotAllowed, FileNotFoundError,
+                RuntimeError, ValueError) as e:
             return self._json({"error": str(e)}, 400)
         return self._json({"error": "not found"}, 404)
 

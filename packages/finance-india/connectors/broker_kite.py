@@ -1,7 +1,6 @@
 """Broker holdings export in the Kite (Zerodha) console CSV layout.
 
-A live version would use the broker's own read-only API or official MCP server;
-this connector reads the downloaded file so the test needs no login.
+For a live connection without downloading files, use the Zerodha Kite (MCP) connector.
 """
 from __future__ import annotations
 
@@ -13,15 +12,7 @@ from pathlib import Path
 NAME = "Broker (Kite export)"
 HEADER = ["Instrument", "Qty.", "Avg. cost", "LTP", "Invested", "Cur. val", "P&L", "Net chg.", "Day chg."]
 
-# Public facts about listed instruments: what kind of exposure each one is.
-INSTRUMENTS = {
-    "INFY": ("Infosys", "equity", "IT services"),
-    "HDFCBANK": ("HDFC Bank", "equity", "Banking"),
-    "ITC": ("ITC", "equity", "FMCG"),
-    "LT": ("Larsen & Toubro", "equity", "Capital goods"),
-    "NIFTYBEES": ("Nifty 50 ETF", "equity", "Index (diversified)"),
-    "GOLDBEES": ("Gold ETF", "gold", "Gold"),
-}
+from ..lib.instruments import INSTRUMENTS
 
 
 def detect(path: Path) -> bool:
@@ -30,7 +21,7 @@ def detect(path: Path) -> bool:
     return path.read_text(encoding="utf-8", errors="replace").startswith("Instrument,Qty.")
 
 
-def parse(path: Path) -> dict:
+def parse(path: Path, options: dict | None = None) -> dict:
     from . import ConnectorError, num
 
     rows = list(csv.reader(path.read_text(encoding="utf-8").splitlines()))

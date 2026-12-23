@@ -6,8 +6,12 @@ Everything stays under one folder in the user's profile (override with TGAGENT_H
       config.json        chosen plan, server ports, settings
       runtimes/          llama.cpp and FastFlowLM, as downloaded
       models/            model files (.gguf)
-      agents/<id>/       installed agents
-      data/<id>/         each agent's inbox, encrypted store, audit log and outbox
+      packages/<id>/     installed packages: their connectors and agents
+      connections.json   your sources: where each one reads from, and its consent
+      data/records/      records from each source, encrypted, one file per source
+      data/agents/<id>/  each agent's own derived data and outbox, encrypted
+      audit.jsonl        every consent, fetch, revocation, routing decision and send
+      oauth/             sign-in tokens for MCP servers, encrypted
       keys/              the store key, protected with Windows DPAPI
       selftest.json      the last self-test on this machine
 """
@@ -21,8 +25,13 @@ HOME = Path(os.environ.get("TGAGENT_HOME") or Path(os.environ.get("LOCALAPPDATA"
 CONFIG = HOME / "config.json"
 RUNTIMES = HOME / "runtimes"
 MODELS = HOME / "models"
-AGENTS = HOME / "agents"
+PACKAGES = HOME / "packages"
 DATA = HOME / "data"
+RECORDS = DATA / "records"
+CONNECTIONS = HOME / "connections.json"
+AUDIT = HOME / "audit.jsonl"
+OAUTH = HOME / "oauth"
+SAMPLES = HOME / "samples"
 KEYS = HOME / "keys"
 SELFTEST = HOME / "selftest.json"
 BIN = HOME / "bin"
@@ -39,7 +48,7 @@ DEFAULTS = {
 
 
 def ensure() -> None:
-    for d in (HOME, RUNTIMES, MODELS, AGENTS, DATA, KEYS):
+    for d in (HOME, RUNTIMES, MODELS, PACKAGES, DATA, RECORDS, KEYS):
         d.mkdir(parents=True, exist_ok=True)
 
 
@@ -65,7 +74,6 @@ def update(**changes) -> dict:
 
 
 def agent_data(agent_id: str) -> Path:
-    p = DATA / agent_id
-    for sub in ("inbox", "vault", "vault/outbox"):
-        (p / sub).mkdir(parents=True, exist_ok=True)
+    p = DATA / "agents" / agent_id
+    (p / "outbox").mkdir(parents=True, exist_ok=True)
     return p

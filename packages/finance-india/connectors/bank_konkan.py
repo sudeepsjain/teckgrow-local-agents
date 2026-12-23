@@ -16,7 +16,7 @@ def detect(path: Path) -> bool:
     return path.read_text(encoding="utf-8", errors="replace")[:60].startswith("Konkan Co-operative Bank")
 
 
-def parse(path: Path) -> dict:
+def parse(path: Path, options: dict | None = None) -> dict:
     from . import ConnectorError, num
 
     rows = list(csv.reader(path.read_text(encoding="utf-8").splitlines()))

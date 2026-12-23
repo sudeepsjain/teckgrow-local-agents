@@ -38,7 +38,8 @@ function progress() {
   const msg = h("div", { class: "msg" });
   const el = h("div", { class: "progress", role: "status" }, wrap, msg);
   el.update = (m, f) => {
-    msg.textContent = m || "";
+    const parts = String(m || "").split(/(https?:\/\/\S+)/);
+    msg.replaceChildren(...parts.map((x, i) => i % 2 ? h("a", { href: x, target: "_blank", rel: "noopener noreferrer", text: "this link" }) : x));
     if (typeof f === "number") { wrap.classList.remove("indet"); bar.style.width = Math.round(f * 100) + "%"; }
     else wrap.classList.add("indet");
   };
@@ -70,7 +71,7 @@ async function refresh() {
     h("span", {}, h("span", { class: "dot" + (S.large_model.enabled ? " on" : "") }), S.large_model.enabled ? "Large model allowed" : "Large model off"));
   const done = {
     machine: !!S.plan, install: S.runtime_installed && S.model_installed && S.running,
-    test: !!S.selftest, agents: Object.keys(S.installed).length > 0, ask: false };
+    test: !!S.selftest, packages: S.agents.length > 0, sources: S.sources.some((c) => c.status.result === "ok"), ask: false };
   for (const b of document.querySelectorAll("#steps button")) {
     b.classList.toggle("active", b.dataset.step === step);
     b.classList.toggle("done", done[b.dataset.step]);
@@ -87,7 +88,7 @@ function go(s) {
 }
 
 function render() {
-  ({ machine: renderMachine, install: renderInstall, test: renderTest, agents: renderAgents, ask: renderAsk })[step]();
+  ({ machine: renderMachine, install: renderInstall, test: renderTest, packages: renderPackages, sources: renderSources, ask: renderAsk })[step]();
 }
 
 // ---- 1. machine ----------------------------------------------------------------------
@@ -190,101 +191,211 @@ function renderTest() {
     h("strong", { text: verdict }), h("div", { class: "msg", text: `Tested ${r.at.replace("T", " ")} on ${r.plan ? r.plan.processor.toUpperCase() + " · " + S.models[r.plan.model].name : "?"} in ${r.seconds} s.` })));
   box.append(h("table", {}, h("tr", {}, h("th", { text: "Check" }), h("th", { text: "Result" }), h("th", { text: "Detail" })),
     all.map((c) => h("tr", {}, h("td", { text: c.name }), h("td", {}, h("span", { class: "badge " + c.result, text: c.result })), h("td", { text: c.detail })))));
-  box.append(h("div", { class: "row" }, h("button", { class: "primary", onclick: () => go("agents") }, "Next: agents →")));
+  box.append(h("div", { class: "row" }, h("button", { class: "primary", onclick: () => go("packages") }, "Next: packages →")));
 }
 
-// ---- 4. agents -----------------------------------------------------------------------
-function renderAgents() {
-  const box = fill("agents-body");
+// ---- 4. packages -----------------------------------------------------------------------
+const TYPE_TEXT = (types) => types.filter((t) => t !== "identifiers").join(", ");
+
+function renderPackages() {
+  const box = fill("packages-body");
   if (S.catalogue_error) box.append(h("div", { class: "err", text: "Couldn't read the catalogue: " + S.catalogue_error }));
-  for (const a of S.catalogue) box.append(agentCard(a));
-  box.append(h("p", { class: "msg", text: "In this version, permissions are declarations, shown so you can decide; the tool doesn't yet stop an agent's own code from doing more. Install agents only from a catalogue you trust." }));
+  for (const p of S.catalogue) box.append(packageCard(p));
+  box.append(h("p", { class: "msg", text: "The tool enforces two things: an agent gets only the record types it declares, and an MCP connector can call only the tools it lists. A package's own code still runs with your permissions, so install packages only from a catalogue you trust." }));
 }
 
-function agentCard(a) {
-  const inst = S.installed[a.id];
+function packageCard(p) {
   const out = h("div");
   const card = h("div", { class: "card" },
-    h("h3", { text: a.name }), h("div", { class: "meta", text: `${a.category || ""} · v${a.version} · by ${a.author || "unknown"}` }),
-    h("p", { text: a.description }),
-    h("strong", { text: "It reads" }),
-    h("ul", { class: "reads" }, (a.reads || []).map((r) => h("li", {}, h("strong", { text: r.label + " " }), h("span", { class: "meta", text: `(${r.files}) ${r.help || ""}` })))),
-    h("dl", { class: "perms" },
-      h("dt", { text: "Files" }), h("dd", { text: a.permissions.files }),
-      h("dt", { text: "Internet" }), h("dd", { text: a.permissions.network }),
-      h("dt", { text: "Large model" }), h("dd", { text: a.permissions.large_model })));
-  if (!inst) {
+    h("h3", { text: p.name }), h("div", { class: "meta", text: `${p.category || ""} · v${p.version} · by ${p.author || "unknown"}` }),
+    h("p", { text: p.description }),
+    (p.agents || []).length ? h("h4", { text: "Agents" }) : null,
+    h("ul", { class: "reads" }, (p.agents || []).map((a) => h("li", {}, h("strong", { text: a.name + ": " }), a.description,
+      h("div", { class: "meta", text: "Reads: " + TYPE_TEXT(a.needs) })))),
+    (p.connectors || []).length ? h("h4", { text: "Connectors" }) : null,
+    h("ul", { class: "reads" }, (p.connectors || []).map((c) => h("li", {}, h("strong", { text: c.name + ": " }), c.description,
+      h("div", { class: "meta", text: `Brings in: ${TYPE_TEXT(c.provides)} · ` + (c.kind === "mcp" ? `Internet: ${c.mcp.hosts.join(", ")} only, read-only tools` : "Internet: none, reads a folder you choose") })))),
+    h("dl", { class: "perms" }, h("dt", { text: "Large model" }), h("dd", { text: p.permissions.large_model })));
+  if (!p.installed) {
     card.append(h("div", { class: "row" }, h("button", { class: "primary", onclick: async () => {
-      try { await runJob("/api/agents/install", { id: a.id }, out); await refresh(); } catch (e) { error(out, e); }
-    } }, "Install " + a.name)), out);
+      try { await runJob("/api/packages/install", { id: p.id }, out); await refresh(); } catch (e) { error(out, e); }
+    } }, "Install " + p.name)), out);
     return card;
   }
-  const opts = h("div");
-  for (const o of a.ingest_options || []) {
-    opts.append(h("label", { for: "opt-" + a.id + o.id, text: o.label }), h("input", { id: "opt-" + a.id + o.id, "data-opt": o.id, type: o.secret ? "password" : "text", autocomplete: "off" }));
+  card.append(h("div", { class: "row" },
+    h("span", { class: "badge pass", text: "installed v" + p.installed_version }),
+    h("button", { class: "primary", onclick: () => go("sources") }, "Add your sources →"),
+    p.has_sample ? h("button", { class: "secondary", disabled: !S.running, onclick: async () => {
+      try {
+        const r = await runJob("/api/packages/sample", { id: p.id }, out);
+        out.replaceChildren(h("div", { class: "why", text: `Added ${r.length} sample source(s): ` + r.map((x) => `${x.result} (${x.message})`).join("; ") }));
+        await refresh();
+      } catch (e) { error(out, e); }
+    } }, "Try it with sample data") : null,
+    h("button", { class: "link", onclick: () => confirmText(out, `Remove ${p.name}? Its code is deleted and every source using its connectors is revoked. Tick the box to delete its agents' own data too.`, async (deleteData) => {
+      try { await api("/api/packages/remove", { id: p.id, delete_data: deleteData }); await refresh(); } catch (e) { error(out, e); }
+    }) }, "Remove")),
+    p.sample_note ? h("p", { class: "meta", text: p.sample_note }) : null, out);
+  return card;
+}
+
+function confirmText(where, text, onYes, box = "Also delete its data") {
+  const cb = h("input", { type: "checkbox", id: "confirm-cb" });
+  where.replaceChildren(h("div", { class: "warn" }, h("div", { text }),
+    box ? h("label", { class: "switch" }, cb, box) : null,
+    h("div", { class: "row" }, h("button", { class: "secondary", onclick: () => where.replaceChildren() }, "Cancel"),
+      h("button", { class: "primary", onclick: () => onYes(cb.checked) }, "Yes, go ahead"))));
+}
+
+// ---- 5. sources --------------------------------------------------------------------------
+function renderSources() {
+  const box = fill("sources-body");
+  const conns = Object.entries(S.connectors);
+  if (!conns.length) { box.append(h("p", { text: "Install a package first: it brings the connectors." }), h("button", { class: "primary", onclick: () => go("packages") }, "Go to packages")); return; }
+  if (S.sources.length) {
+    box.append(h("h2", { text: "Your sources" }));
+    for (const c of S.sources) box.append(sourceCard(c));
+  } else {
+    box.append(h("p", { class: "msg", text: "No sources yet. Add one below, or try the sample data from the Packages step." }));
   }
-  card.append(
-    h("h3", { text: "Add your files" }),
-    h("p", { class: "meta", text: "Copy the files into this agent's folder, or try it first with made-up sample data. " + (a.sample_note || "") }),
-    h("div", { class: "row" },
-      h("button", { class: "secondary", onclick: () => api("/api/agents/open-inbox", { id: a.id }).catch((e) => error(out, e)) }, "Open its folder"),
-      h("button", { class: "secondary", onclick: async () => {
-        try { const r = await api("/api/agents/sample", { id: a.id }); out.replaceChildren(h("div", { class: "why", text: "Added sample files: " + r.files.join(", ") })); } catch (e) { error(out, e); }
-      } }, "Use sample data")),
-    h("div", { class: "msg", text: "Folder: " + inst.inbox }),
+  box.append(h("h2", { text: "Add a source" }), addSourceForm());
+  const act = h("div");
+  box.append(h("h2", { text: "Activity" }), h("p", { class: "msg", text: "What was accessed, by which source or agent, and what was done. Counts only, never the data." }),
+    h("button", { class: "secondary", onclick: async () => {
+      const r = await api("/api/audit", { n: 40 });
+      const SKIP = ["at", "event", "connection", "connector", "where", "sees", "expires"];
+      const val = (v) => typeof v !== "object" || v === null ? v : Array.isArray(v) ? v.join(", ") : Object.entries(v).map(([k, n]) => `${n} ${k}`).join(", ");
+      act.replaceChildren(h("div", { class: "scroll" }, h("table", { class: "activity" }, h("tr", {}, h("th", { text: "When" }), h("th", { text: "Event" }), h("th", { text: "Detail" })),
+        r.audit.reverse().map((e) => h("tr", {}, h("td", { text: e.at.slice(5, 16).replace("T", " ") }), h("td", { text: e.event.replace(/_/g, " ") }),
+          h("td", { text: Object.entries(e).filter(([k]) => !SKIP.includes(k)).map(([k, v]) => `${k.replace(/_/g, " ")}: ${val(v)}`).join(" · ") }))))));
+    } }, "Show recent activity"), act);
+}
+
+const RESULT_BADGE = { ok: "pass", warning: "warn", broken: "fail", never: "warn" };
+
+function sourceCard(c) {
+  const meta = S.connectors[c.connector] || { name: c.connector, refresh_options: [] };
+  const out = h("div");
+  const opts = h("div");
+  for (const o of meta.refresh_options || []) opts.append(h("label", { for: "opt-" + c.id + o.id, text: o.label }), h("input", { id: "opt-" + c.id + o.id, "data-opt": o.id, type: o.secret ? "password" : "text", autocomplete: "off" }));
+  const st = c.status;
+  const card = h("div", { class: "card" + (c.live ? "" : " expired") },
+    h("div", { class: "row" }, h("h3", { text: c.label }), h("span", { class: "badge " + (RESULT_BADGE[st.result] || "warn"), text: st.result === "never" ? "not read yet" : st.result })),
+    h("div", { class: "meta", text: `${meta.name} · ${c.consent.where}` }),
+    h("dl", { class: "perms" },
+      h("dt", { text: "Sees" }), h("dd", { text: TYPE_TEXT(c.consent.sees) }),
+      h("dt", { text: "Can do" }), h("dd", { text: c.consent.can_do + (c.consent.tools ? ": " + c.consent.tools.join("; ") : "") }),
+      c.consent.never ? h("dt", { text: "Never" }) : null, c.consent.never ? h("dd", { text: c.consent.never }) : null,
+      h("dt", { text: "Internet" }), h("dd", { text: c.consent.network }),
+      h("dt", { text: "Purpose" }), h("dd", { text: c.consent.purpose }),
+      h("dt", { text: "Consent" }), h("dd", { text: c.live ? `Given ${c.consent.granted}, until ${c.consent.expires}` : `Ended ${c.consent.expires}: agents can't use this source until you renew it` }),
+      h("dt", { text: "Last read" }), h("dd", { text: (st.at ? st.at.replace("T", " ") + ": " : "") + st.message + (st.counts && Object.keys(st.counts).length ? " (" + Object.entries(st.counts).filter(([k]) => k !== "identifiers").map(([k, v]) => `${v} ${k}`).join(", ") + ")" : "") })),
+    (st.files || []).some((f) => f.status !== "ok") ? h("details", {}, h("summary", { text: "Files" }),
+      h("table", {}, (st.files || []).map((f) => h("tr", {}, h("td", { text: f.file }), h("td", { text: f.status }), h("td", { text: f.detail }))))) : null,
     opts,
     h("div", { class: "row" },
-      h("button", { class: "primary", disabled: !S.running, onclick: () => ingest(a, out, opts) }, "Read the files"),
-      inst.has_data ? h("button", { class: "primary", onclick: () => { askAgent = a.id; go("ask"); } }, "Ask " + a.name + " →") : null,
-      h("button", { class: "link", onclick: async () => {
-        confirmText(out, `Remove ${a.name}? Its code is deleted. Tick the box to delete its data too.`, async (deleteData) => {
-          try { await api("/api/agents/remove", { id: a.id, delete_data: deleteData }); await refresh(); } catch (e) { error(out, e); }
-        });
-      } }, "Remove")),
+      c.live ? h("button", { class: "primary", onclick: () => refreshSource(c, opts, out) }, c.kind === "mcp" ? "Connect and read" : "Read now") : null,
+      c.kind === "folder" ? h("button", { class: "secondary", onclick: () => api("/api/sources/open", { id: c.id }).catch((e) => error(out, e)) }, "Open the folder") : null,
+      h("button", { class: "secondary", onclick: async () => { try { await api("/api/sources/renew", { id: c.id, days: 90 }); await refresh(); } catch (e) { error(out, e); } } }, c.live ? "Extend 90 days" : "Renew for 90 days"),
+      h("button", { class: "link", onclick: () => confirmText(out, `Revoke ${c.label}? The source, its records and any stored sign-in are deleted. Your own files are not touched.`, async () => {
+        try { await api("/api/sources/revoke", { id: c.id }); await refresh(); } catch (e) { error(out, e); }
+      }, null) }, "Revoke")),
     out);
   return card;
 }
 
-function confirmText(where, text, onYes) {
-  const cb = h("input", { type: "checkbox", id: "deldata" });
-  where.replaceChildren(h("div", { class: "warn" }, h("div", { text }),
-    h("label", { class: "switch" }, cb, "Also delete its data"),
-    h("div", { class: "row" }, h("button", { class: "secondary", onclick: () => where.replaceChildren() }, "Cancel"),
-      h("button", { class: "primary", onclick: () => onYes(cb.checked) }, "Remove"))));
-}
-
-async function ingest(a, out, opts) {
+async function refreshSource(c, opts, out) {
   const options = {};
   for (const i of opts.querySelectorAll("input[data-opt]")) if (i.value) options[i.dataset.opt] = i.value;
   try {
-    const r = await runJob("/api/agents/ingest", { id: a.id, options }, out);
+    const r = await runJob("/api/sources/refresh", { id: c.id, options }, out);
     for (const i of opts.querySelectorAll("input[data-opt]")) i.value = "";
-    out.replaceChildren(
-      h("table", {}, h("tr", {}, h("th", { text: "File" }), h("th", { text: "Read by" }), h("th", { text: "Result" })),
-        r.files.map((f) => h("tr", {}, h("td", { text: f.file }), h("td", { text: f.connector || "" }),
-          h("td", { text: f.status === "ok" ? Object.entries(f).filter(([k]) => !["file", "connector", "status"].includes(k)).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(", ") || "ok" : f.status })))),
-      r.sorted_by ? h("p", { class: "msg", text: "Transactions sorted by: " + Object.entries(r.sorted_by).map(([k, v]) => `${k} ${v}`).join(", ") }) : null,
-      (r.quarantined || []).length ? h("div", { class: "warn", text: `${r.quarantined.length} item(s) contained text addressed to an AI. That text was kept away from the models.` }) : null);
+    const held = Object.values(r.prepared || {}).flatMap((p) => p.held_back || []);
     await refresh();
+    const where = document.querySelector("#sources-body");
+    if (held.length && where) where.prepend(h("div", { class: "warn", text: `${held.length} item(s) contained text addressed to an AI. That text was kept away from the models.` }));
   } catch (e) { error(out, e); }
 }
 
-// ---- 5. ask --------------------------------------------------------------------------
-let askAgent = null;
+function addSourceForm() {
+  const out = h("div");
+  const consent = h("div");
+  const sel = h("select", { id: "new-connector" }, h("option", { value: "", text: "Choose a connector…" }),
+    Object.entries(S.connectors).map(([id, m]) => h("option", { value: id, text: `${m.name} (${m.kind === "mcp" ? "MCP server" : "folder"})` })));
+  const fields = h("div");
+  const label = h("input", { type: "text", id: "new-label", placeholder: "A name for this source, such as 'Savings account statements'" });
+  const days = h("select", { id: "new-days" }, S.expiry_days.map((d) => h("option", { value: d, selected: d === 90 ? true : null, text: `${d} days` })));
+  const path = h("input", { type: "text", id: "new-path", placeholder: "D:\\Statements\\Bank" });
+  const pattern = h("input", { type: "text", id: "new-pattern" });
+  const preview = async () => {
+    consent.replaceChildren();
+    const m = S.connectors[sel.value];
+    if (!m) return;
+    try {
+      const t = await api("/api/sources/consent", { connector: sel.value, config: m.kind === "folder" ? { path: path.value, pattern: pattern.value } : {} });
+      consent.replaceChildren(h("div", { class: "consent" },
+        h("h3", { text: "Your consent" }),
+        h("dl", { class: "perms" },
+          h("dt", { text: "Reads" }), h("dd", { text: t.where }),
+          h("dt", { text: "Sees" }), h("dd", { text: TYPE_TEXT(t.sees) }),
+          h("dt", { text: "Can do" }), h("dd", { text: t.can_do + (t.tools ? ": " + t.tools.join("; ") : "") }),
+          t.never ? h("dt", { text: "Never" }) : null, t.never ? h("dd", { text: t.never }) : null,
+          h("dt", { text: "Internet" }), h("dd", { text: t.network }),
+          h("dt", { text: "Purpose" }), h("dd", { text: t.purpose }),
+          h("dt", { text: "Until" }), h("dd", {}, days, h("span", { class: "meta", text: " You can revoke it at any time." })))));
+    } catch (e) { error(consent, e); }
+  };
+  const show = () => {
+    const m = S.connectors[sel.value];
+    fields.replaceChildren();
+    if (!m) { consent.replaceChildren(); return; }
+    fields.append(h("p", { class: "meta", text: m.description }));
+    if (m.kind === "folder") {
+      pattern.value = (m.folder || {}).pattern || "*";
+      fields.append(h("label", { for: "new-path", text: (m.folder || {}).help || "Folder" }),
+        h("div", { class: "row" }, path, h("button", { class: "secondary", onclick: async () => {
+          const r = await api("/api/pick-folder", {}); if (r.path) { path.value = r.path; preview(); }
+        } }, "Browse…")),
+        h("label", { for: "new-pattern", text: "Which files (only this folder, not its subfolders)" }), pattern);
+    } else {
+      fields.append(h("p", { text: `Server: ${m.mcp.url}. When you connect, your browser opens the provider's own login page. This tool never sees your password.` }));
+    }
+    fields.append(h("label", { for: "new-label", text: "Name" }), label);
+    preview();
+  };
+  sel.addEventListener("change", show);
+  path.addEventListener("change", preview);
+  pattern.addEventListener("change", preview);
+  return h("div", { class: "card" }, h("label", { for: "new-connector", text: "Connector" }), sel, fields, consent,
+    h("div", { class: "row" }, h("button", { class: "primary", onclick: async () => {
+      const m = S.connectors[sel.value];
+      if (!m) return error(out, new Error("Choose a connector."));
+      try {
+        await api("/api/sources/add", { connector: sel.value, label: label.value, days: Number(days.value),
+          config: m.kind === "folder" ? { path: path.value, pattern: pattern.value } : {} });
+        out.replaceChildren(h("div", { class: "why", text: "Added. Read it now from its card above." }));
+        await refresh();
+      } catch (e) { error(out, e); }
+    } }, "Give consent and add")), out);
+}
+
+// ---- 6. ask --------------------------------------------------------------------------------
+let askAgent = "";
 function renderAsk() {
-  const ids = Object.keys(S.installed).filter((k) => S.installed[k].has_data);
+  const ready = S.agents.filter((a) => a.ready);
   const box = fill("ask-body");
   if (!S.running) box.append(h("div", { class: "warn", text: "Start the model first (step 2)." }));
-  if (!ids.length) { box.append(h("p", { text: "Install an agent and read some files first." }), h("button", { class: "primary", onclick: () => go("agents") }, "Go to agents")); return; }
-  if (!ids.includes(askAgent)) askAgent = ids[0];
-  const a = S.installed[askAgent];
-  const q = h("textarea", { id: "q", placeholder: "Ask about your " + (a.name || "data") + "…" });
+  if (!ready.length) { box.append(h("p", { text: "Add a source and read it first: agents answer only from data you've connected." }), h("button", { class: "primary", onclick: () => go("sources") }, "Go to sources")); return; }
+  if (askAgent && !ready.some((a) => a.id === askAgent)) askAgent = "";
+  const shown = askAgent ? ready.filter((a) => a.id === askAgent) : ready;
+  const q = h("textarea", { id: "q", placeholder: "Ask about your data…" });
   const out = h("div");
   box.append(
-    h("div", { class: "row" }, h("label", { for: "agent-pick", text: "Agent" }),
+    h("div", { class: "row" }, h("label", { for: "agent-pick", text: "Ask" }),
       h("select", { id: "agent-pick", onchange: (e) => { askAgent = e.target.value; renderAsk(); } },
-        ids.map((k) => h("option", { value: k, selected: k === askAgent ? true : null }, S.installed[k].name)))),
-    h("div", { class: "examples" }, (a.examples || []).map((x) => h("button", { onclick: () => { q.value = x; } }, x))),
+        h("option", { value: "", selected: askAgent ? null : true, text: `Any agent: the orchestrator picks (${ready.map((a) => a.name).join(", ")})` }),
+        ready.map((a) => h("option", { value: a.id, selected: a.id === askAgent ? true : null, text: a.name })))),
+    h("div", { class: "examples" }, shown.flatMap((a) => a.examples.slice(0, askAgent ? 6 : 2)).map((x) => h("button", { onclick: () => { q.value = x; } }, x))),
     q,
     h("div", { class: "row" },
       h("button", { class: "primary", disabled: !S.running, onclick: () => ask(q.value, out) }, "Ask"),
@@ -297,18 +408,27 @@ function renderAsk() {
 async function ask(question, out) {
   if (!question.trim()) return;
   try {
-    const r = await runJob("/api/ask", { id: askAgent, question }, out);
+    const r = await runJob("/api/ask", { question, agent: askAgent }, out);
     out.replaceChildren(answerView(r));
   } catch (e) { error(out, e); }
 }
 
+function provenanceView(p) {
+  if (!p) return null;
+  const warn = [...p.stale.map((x) => "Old data: " + x), ...p.missing.map((x) => "Missing: no " + x + " from any source"), ...p.broken.map((x) => "Broken source: " + x)];
+  return h("div", {}, h("div", { class: "msg", text: "Based on: " + (p.sources.map((s) => `${s.source} (as of ${s.as_of})`).join("; ") || "no sources") }),
+    warn.length ? h("div", { class: "warn", text: warn.join(". ") + "." }) : null);
+}
+
 function answerView(r) {
   const route = r.route;
+  const who = `${r.agent_name} agent · topic ${route.intent}`;
   if (r.status === "answered" || r.status === "withheld") {
     return h("div", { class: "answer local" },
-      h("div", { class: "tag", text: `Answered on this computer · ${r.seconds} s · routed as ${route.intent}` }),
+      h("div", { class: "tag", text: `Answered on this computer by the ${who} · ${r.seconds} s` }),
       r.status === "withheld" ? h("div", { class: "warn", text: r.note }) : null,
       h("div", { text: r.status === "withheld" ? "" : r.answer }),
+      provenanceView(r.provenance),
       h("details", {}, h("summary", { text: "The computed facts it used" }), h("pre", { text: r.facts })));
   }
   if (r.status === "blocked") {
@@ -317,7 +437,7 @@ function answerView(r) {
   const res = h("div");
   const can = S.large_model.enabled;
   return h("div", { class: "answer cloud" },
-    h("div", { class: "tag", text: `Needs the large model · ${route.escalated_by_rule ? "sent on by a fixed rule" : "the small model judged it hard"} · ${r.seconds} s` }),
+    h("div", { class: "tag", text: `Needs the large model · ${who} · ${route.escalated_by_rule ? "sent on by a fixed rule" : "the small model judged it hard"} · ${r.seconds} s` }),
     h("p", { text: r.answer }),
     h("h3", { text: "Your question, as it would be sent" }), h("pre", { text: r.masked_question }),
     h("h3", { text: "The summary that would go with it" }), h("pre", { text: r.masked_context }),
@@ -326,7 +446,7 @@ function answerView(r) {
     h("div", { class: "row" },
       h("button", { class: "primary", disabled: !can, onclick: async () => {
         try {
-          const s = await runJob("/api/send", { id: askAgent, pending_id: r.pending_id }, res);
+          const s = await runJob("/api/send", { pending_id: r.pending_id }, res);
           res.replaceChildren(h("div", { class: s.status === "error" ? "err" : "answer cloud" },
             h("div", { class: "tag", text: s.status === "error" ? "Not sent" : "Answer from the large model, names restored here" }),
             h("div", { class: "pre-wrap", text: s.answer }), s.note ? h("p", { class: "msg", text: s.note }) : null));
@@ -347,5 +467,5 @@ $("btn-test").addEventListener("click", async () => {
   const out = $("test-body");
   try { await runJob("/api/selftest", {}, out); await refresh(); } catch (e) { error(out, e); }
 });
-const STEPS = ["machine", "install", "test", "agents", "ask"];
+const STEPS = ["machine", "install", "test", "packages", "sources", "ask"];
 go(STEPS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "machine");

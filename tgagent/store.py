@@ -1,4 +1,4 @@
-"""Each agent's records, encrypted on disk, plus an append-only audit log.
+"""Encrypted files: the records each source brings in, and each agent's own derived data.
 
 Records are encrypted with Fernet (AES-128-CBC with HMAC-SHA256). The key is kept in
 keys/, wrapped with Windows DPAPI, so it only opens for the same Windows user on the
@@ -37,7 +37,7 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
         kernel32.LocalFree(out.pbData)
 
 
-def _key() -> bytes:
+def key() -> bytes:
     paths.KEYS.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         kf = paths.KEYS / "store.key.dpapi"
@@ -51,38 +51,39 @@ def _key() -> bytes:
     return kf.read_bytes()
 
 
+def write(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    blob = Fernet(key()).encrypt(json.dumps(data, default=str).encode("utf-8"))
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(blob)
+    tmp.replace(path)
+
+
+def read(path: Path):
+    return json.loads(Fernet(key()).decrypt(path.read_bytes()))
+
+
 class Store:
+    """An agent's own encrypted state (for example, how it sorted your transactions) and its outbox."""
+
     def __init__(self, agent_id: str):
         self.agent_id = agent_id
         self.dir = paths.agent_data(agent_id)
-        self.vault = self.dir / "vault"
-        self.outbox = self.vault / "outbox"
-        self.inbox = self.dir / "inbox"
+        self.outbox = self.dir / "outbox"
 
     @property
     def file(self) -> Path:
-        return self.vault / "store.enc"
+        return self.dir / "state.enc"
 
     def exists(self) -> bool:
         return self.file.exists()
 
     def save(self, data: dict) -> None:
-        blob = Fernet(_key()).encrypt(json.dumps(data, default=str).encode("utf-8"))
-        tmp = self.file.with_suffix(".tmp")
-        tmp.write_bytes(blob)
-        tmp.replace(self.file)
+        write(self.file, data)
 
     def load(self) -> dict:
-        if not self.file.exists():
-            raise FileNotFoundError("No data yet: add files to the agent's inbox and read them first.")
-        return json.loads(Fernet(_key()).decrypt(self.file.read_bytes()))
+        return read(self.file) if self.file.exists() else {}
 
     def audit(self, event: dict) -> None:
-        with (self.vault / "audit.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), **event}, default=str) + "\n")
-
-    def audit_tail(self, n: int = 50) -> list[dict]:
-        p = self.vault / "audit.jsonl"
-        if not p.exists():
-            return []
-        return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()[-n:]]
+        from . import audit
+        audit.log(event.pop("event", "agent"), agent=self.agent_id, **event)

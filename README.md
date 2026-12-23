@@ -4,7 +4,7 @@ Private agents that run a small language model on your own Windows PC. Your file
 machine. A large model is on call only for hard questions, and only sees a masked summary that you
 review and approve first.
 
-Version 0.1, Windows 10/11 on x64. Built and tested on an AMD Ryzen AI 9 HX 370 laptop. The
+Version 0.2, Windows 10/11 on x64. Built and tested on an AMD Ryzen AI 9 HX 370 laptop. The
 [TeckGrow blog](https://teckgrow.com/blog/index.html) has the step-by-step guide and the benchmark
 behind the tool's choices.
 
@@ -23,139 +23,202 @@ No administrator rights are needed. The script:
 1. downloads [uv](https://github.com/astral-sh/uv) 0.14.0 and checks its SHA-256;
 2. installs a private Python 3.12 and the tool into `%LOCALAPPDATA%\TeckGrowAgents` (your system
    Python isn't touched);
-3. copies the agent catalogue, adds **TeckGrow Agents** to the Start menu, checks your hardware;
+3. copies the package catalogue, adds **TeckGrow Agents** to the Start menu, checks your hardware;
 4. opens the setup page in your browser.
 
 To remove it: `tgagent stop`, then delete `%LOCALAPPDATA%\TeckGrowAgents` and the Start-menu entry.
 
+## How it fits together
+
+```
+ sources                    connectors                records            agents             you
+ ─────────                  ──────────                ───────            ──────             ───
+ a folder you choose  ──►  bank statements (CSV) ─┐
+ a folder you choose  ──►  CAS (PDF)             ─┼─► transactions  ─► Cash flow and goals ─┐
+ Zerodha's MCP server ──►  Kite (MCP, read-only) ─┼─► holdings      ─► Portfolio           ─┼─► orchestrator ─► answer
+ a folder you choose  ──►  film diary (CSV)      ─┘   films, …      ─► Movie notes         ─┘   (small model)
+                              each behind a consent: sees · can do · until · revoke
+```
+
+- A **package** brings **connectors** and **agents**. You install packages from a catalogue.
+- A **connector** reads one kind of source and turns it into typed records, such as
+  `transactions` or `holdings`. It's either a folder connector (files you download) or an MCP
+  connector (a service's official MCP server).
+- A **source** is one connector pointed at one place: this folder, or that MCP server. Each source
+  has a **consent**, modelled on India's Account Aggregator: what it can see, what it can do (read
+  only), its purpose, an expiry (30, 90 or 365 days), and **revoke**. Revoking deletes the source's
+  records and any stored sign-in. Your own files are never touched.
+- An **agent** declares the record types it `needs` and never reads a source itself. It gets only
+  those types, and only from sources whose consent is live. So a new connector feeds the agents you
+  already have: add Zerodha's MCP server, and the Portfolio agent sees those holdings with no change.
+- The **orchestrator** is the small model on your PC. It routes each question to the right agent
+  and topic, and decides whether the question is routine (answered locally) or hard (masked, then
+  shown to you before it can go to a large model).
+- Every answer says which sources it used and how old they are, and warns when one is old,
+  missing or broken.
+- An **activity log** records each consent, refresh, MCP tool call, routing decision and
+  sent request. It records counts, never the data.
+
+Sources are not tools the model can call. Code fetches them when you press **Read now**; the
+models only see records that were already fetched.
+
 ## The setup flow
 
-The setup page (`tgagent ui`) walks through five steps. Each one is also a command.
+The setup page (`tgagent ui`) walks through six steps. Each one is also a command.
 
 | Step | What happens | Command |
 |---|---|---|
 | 1. Your machine | Detects the CPU, graphics, NPU, memory and battery, and recommends where to run the model. You can change it. | `tgagent check`, `tgagent plan --processor npu` |
 | 2. Install the model | Downloads the runtime and model, checks each against a pinned SHA-256, and starts a server on 127.0.0.1 only. | `tgagent install`, `tgagent start` |
-| 3. Self-test | Tests this exact setup with made-up data: strict JSON output, routing, finding names, speed, and each agent's own checks. | `tgagent selftest` |
-| 4. Agents | Shows what each agent reads and what it may do; installs it; you add your files or sample data, then it reads them. | `tgagent agents install finance-india` |
-| 5. Ask | Routine questions are answered on the machine. Hard ones show the exact masked request; you choose whether to send it. | `tgagent ask finance-india "What is my net worth?"` |
+| 3. Self-test | Tests this exact setup with made-up data: strict JSON output, finding names, speed, each agent's own checks, and the orchestrator routing across all agents. | `tgagent selftest` |
+| 4. Packages | Shows each package's agents (what they read) and connectors (what they bring in, and whether they use the internet). Install, or try it with sample data. | `tgagent packages install finance-india`, `tgagent packages sample finance-india` |
+| 5. Sources | Add a source: choose a folder (or an MCP server), read the consent, choose how long it lasts. Then read it. Renew, revoke, see the activity log. | `tgagent sources add bank-statements --path D:\Statements`, `tgagent sources refresh <id>`, `tgagent sources revoke <id>`, `tgagent audit` |
+| 6. Ask | The orchestrator picks the agent. Routine questions are answered on the machine. Hard ones show the exact masked request; you choose whether to send it. | `tgagent ask "What is my net worth?"` |
 
-### How the setup is chosen
+## Packages
 
-| Your machine | Runs on | Runtime |
-|---|---|---|
-| A graphics processor (integrated or discrete) | GPU, by default | llama.cpp b13608 (Vulkan) |
-| AMD Ryzen AI 300 or Ryzen AI Max (XDNA 2 NPU) | NPU if you prefer battery life, or if there's no usable GPU | FastFlowLM 1.0.17 |
-| Neither | CPU | llama.cpp (CPU) |
-| 12 GB of memory or more | Qwen3-4B (tested) | |
-| 6 to 12 GB | Qwen3-1.7B (not yet tested by us) | |
+Two come with 0.2:
 
-Why the GPU is the default: agents make many short requests, and in our tests the NPU adds about
-2.5 s of fixed delay to each one. The NPU used about half the extra power and read long documents
-fastest. Intel and Qualcomm NPUs are detected but not used yet.
+- **finance-india** has two agents:
+  - **Portfolio**: net worth, allocation, holdings, concentration and balances.
+  - **Cash flow and goals**: spending, SIP checks, emergency money and goals.
 
-Measured on the test laptop (plugged in, Qwen3-4B):
+  It has five connectors:
+  - **Bank statement CSVs**: the two sample layouts for now.
+  - **CAS PDF**: the CAMS/KFintech statement. You enter its password at each read, and it isn't
+    stored.
+  - **Broker holdings CSV**.
+  - **Zerodha Kite (MCP)**: see below.
+  - **Assets and goals you type in**.
 
-| | GPU | CPU | NPU |
-|---|---|---|---|
-| Short request | 0.75–1.1 s | 0.84 s | 2.6 s |
-| Writing speed | 9–20 tokens/s | 9 tokens/s | 13–16 tokens/s |
-| Self-test | pass | not run in 0.1 | pass |
+  Amounts sent to a large model become shares of your investments (Portfolio) or MI, months of
+  take-home income (Cash flow).
+- **movie-notes** is a film-diary connector and an agent. It's a small example showing that
+  agents aren't tied to finance.
 
-## Agents
+### Connecting to an MCP server: Zerodha Kite
 
-An agent knows one kind of data. Two come with 0.1:
+The Kite connector uses Zerodha's official MCP server (`https://mcp.kite.trade/mcp`):
 
-- **finance-india**: bank statement CSVs, a broker holdings CSV, the CAMS/KFintech mutual fund
-  statement (CAS PDF), and assets and goals entered by hand. Amounts sent to a large model are
-  converted to MI, months of your take-home income.
-- **movie-notes**: a film diary and a watchlist. A small example showing that agents aren't tied
-  to finance.
+- **Login.** You sign in on Kite's own page in your browser (OAuth). This tool never sees your
+  password. The sign-in is stored encrypted with the same DPAPI-protected key, and Kite ends it
+  every day.
+- **Read-only, enforced in code.** The package lists the tools *and argument values* it may use:
+  `portfolio` with mode `holdings` or `margins`, and `mutual_funds` with mode `holdings`. The core
+  refuses any other call before it's sent. So `orders`, GTT, alerts and the rest can't be reached,
+  even by a buggy or malicious connector. The tests prove this against a fake Kite server that does
+  offer an `orders` tool.
+- **One host.** The connector can only connect to the hosts its manifest declares, over HTTPS.
 
-### Write your own
+Connecting your real Zerodha account is your decision. The tests use a fake server with made-up
+holdings.
 
-An agent is a folder with `agent.json` and `agent.py`:
+### Write your own connector and agent
+
+A package is a folder with `package.json`, `connectors/` and `agents/`:
 
 ```json
 {
-  "id": "reading-list",
-  "name": "Reading list",
-  "version": "0.1.0",
-  "description": "Your books and notes.",
-  "entry": "agent.py",
-  "min_core": "0.1.0",
-  "requires": [],
-  "reads": [{"label": "Books", "files": "CSV", "help": "title, author, finished_on, rating"}],
-  "permissions": {"files": "Only its own inbox folder", "network": "None",
-                  "large_model": "Masked summary, only when you approve"},
-  "examples": ["How many books did I finish this year?"]
+  "id": "reading-list", "name": "Reading list", "version": "0.1.0", "min_core": "0.2.0",
+  "description": "Your books and notes.", "requires": [],
+  "connectors": [{"id": "books-csv", "name": "Books (CSV)", "kind": "folder",
+                  "entry": "connectors/books.py", "provides": ["books"],
+                  "description": "title, author, finished_on, rating",
+                  "folder": {"pattern": "*.csv", "help": "Where you keep books.csv"}}],
+  "agents": [{"id": "books", "name": "Reading list", "entry": "agents/books.py",
+              "needs": ["books"], "description": "How much you read, and what."}],
+  "permissions": {"large_model": "Masked summary, only when you approve"},
+  "sample": {"folders": {"books-csv": "sample/books"}}
 }
 ```
 
 ```python
+# connectors/books.py: a folder connector. It turns one file into records, nothing else.
+def detect(path):                 # is this file mine?
+    return path.suffix == ".csv"
+
+def parse(path, options=None):    # -> {record type: [records]}
+    return {"books": [...]}
+```
+
+An MCP connector instead declares `"kind": "mcp"` and `mcp: {url, hosts, allow}`, and implements
+`async def fetch(call, report)`, where `call(tool, args)` is checked against `allow`.
+
+```python
+# agents/books.py: an agent. It gets only the record types it declared in "needs".
 from tgagent.agent_api import BaseAgent
 from tgagent.masking import Vault
 
 class Agent(BaseAgent):
-    name = "Reading list"
     data_description = "reading list"
     intents = {"stats": "how many books, when, average ratings"}
 
-    def ingest(self, options=None):        # read self.ctx.inbox, then save
-        books = ...
-        self.ctx.store.save({"books": books})   # encrypted on disk
-        return {"files": [...]}
-
-    def facts(self, intent, question, data):  # plain code does the maths
+    def facts(self, intent, question, data):          # plain code does the maths
         return {"books_finished": len(data["books"])}
 
-    def build_vault(self, data):              # identifiers to mask
+    def build_vault(self, data):                      # identifiers to mask
         return Vault()
 
-    def masked_context(self, data, vault, question):   # the minimum a large model needs
+    def masked_context(self, data, vault, question):  # the minimum a large model needs
         return f"Books read: {len(data['books'])}"
 ```
 
-The core handles the rest: routing, explaining facts with every number checked, masking, the
-leak check, the injection guard, the encrypted store, the audit log and the large-model call.
-Add the agent to `catalogue.json` with `python scripts/build_catalogue.py`. With `--zip URL`, the
-script zips each agent and pins its SHA-256 for publishing.
+Optional hooks:
+- `prepare(data, report)` runs after a source is read. The finance package uses it to sort
+  transactions with the small model once, not on every question.
+- `view(data)` shapes the records before `facts`.
+- `selftest(sample)` adds your own checks to the self-test.
+
+The core handles the rest:
+- consent, records, provenance and the activity log;
+- routing, and explaining facts with every number checked;
+- masking, the leak check and the injection guard;
+- the encrypted store and the large-model call.
+
+Add the package to `catalogue.json` with `python scripts/build_catalogue.py`. With `--zip URL`, the
+script zips each package and pins its SHA-256 for publishing.
 
 ## What protects your data
 
 - The model server listens on 127.0.0.1 only. llama-server requires a random API key.
 - The setup page requires a one-time token, a same-site cookie and a local Host header, so other
   websites open in your browser can't reach it.
-- Each agent's records are encrypted (Fernet). The key is protected with Windows DPAPI, so it only
-  opens for your Windows account on this PC.
+- Records, agents' own data and MCP sign-ins are encrypted (Fernet / AES-GCM). The key is
+  protected with Windows DPAPI, so it only opens for your Windows account on this PC.
+- Folder sources read only the folder you chose (not its subfolders) and only the file pattern
+  you consented to. MCP sources reach only their declared host, and only the read-only tools and
+  argument values the package lists.
+- An expired or revoked consent hides that source from every agent at once.
 - Text in files that is addressed to an AI ("ignore previous instructions…") is removed before
   any model sees it, and you're told.
 - Before anything could leave, known names, account numbers, PAN, phone numbers, emails and UPI IDs
   are replaced by rules; the small model finds other people's names; a leak check runs on the
   result. If it finds anything, nothing is saved for sending.
 - Sending to a large model is off by default. When on, you still approve each request after
-  seeing exactly what it contains. Every payload is saved in the agent's `vault\outbox` folder.
+  seeing exactly what it contains. Every payload is saved in the agent's `outbox` folder.
 
-## Limits of 0.1
+## Limits of 0.2
 
-- **Agent permissions are declarations.** They're shown before install, but the core doesn't yet
-  stop an agent's own Python code from reading other files or using the network. Install agents
-  only from a catalogue you trust.
+- **Package code isn't sandboxed.** The core enforces what an agent receives and which MCP calls
+  a connector can make. But a package's own Python could still read other files or use the
+  network. Install packages only from a catalogue you trust.
+- The Kite connector is tested against a fake server only. Zerodha's own page for its MCP server
+  is the reference for what it offers.
+- Email connectors (for example, CAS statements arriving in Gmail) are planned.
 - Windows on x64 only. Arm64 and macOS are planned.
 - Only AMD XDNA 2 NPUs are used.
 - Qwen3-1.7B, for PCs with less memory, hasn't been tested by us.
-- The finance agent reads the two sample bank layouts. Real banks' formats need their own
-  connectors.
-- Connections to outside services (MCP) are planned for 0.2.
+- The bank connector reads the two sample bank layouts. Real banks' formats need their own
+  modules.
 - Answers are information, not financial advice.
 
 ## Development
 
 ```powershell
-python -m venv .venv; .venv\Scripts\pip install -e ".[dev,finance,cloud]"
+python -m venv .venv; .venv\Scripts\pip install -e ".[dev,finance,cloud]" playwright
 .venv\Scripts\pytest                          # offline tests, no model needed
 $env:TGAGENT_HOME = "$PWD\.home"; .venv\Scripts\tgagent ui
-python scripts\routing_check.py               # 20 labelled finance questions (needs a running model)
+python scripts\routing_check.py               # 24 labelled questions across all agents (needs a running model)
 ```
 
 ## Licence

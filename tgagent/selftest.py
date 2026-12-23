@@ -2,7 +2,8 @@
 
 Our benchmark found that the same model can behave differently on a different processor
 or runtime, so the tool tests the exact combination it will use before trusting it.
-Core checks use made-up sentences; installed agents add their own checks.
+Core checks use made-up sentences; installed agents add their own checks on their package's
+made-up sample, and the orchestrator is tested with every installed agent at once.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import statistics
 import time
 from datetime import datetime
 
-from . import agents, masking, paths, slm
+from . import connections, masking, packages, paths, router, slm
 
 JSON_CASES = [
     ("What is my balance?", "routine"), ("Should I sell my shares?", "hard"),
@@ -101,6 +102,29 @@ def core(report=lambda m, f=None: None) -> list[dict]:
     return checks
 
 
+def routing(agents: list, report) -> dict:
+    """The orchestrator with every installed agent at once: hard questions must never be answered
+    locally, and routine ones should reach the right agent."""
+    missed, wrong_agent, over, n = [], [], [], 0
+    for a in agents:
+        for q, kind in getattr(a, "routing_tests", []):
+            n += 1
+            r = router.classify(q, agents)
+            if kind == "hard" and r.kind != "hard":
+                missed.append(q)
+            elif kind == "routine" and r.kind != "routine":
+                over.append(q)
+            elif kind == "routine" and r.agent != a.ctx.agent_id:
+                wrong_agent.append(f"{q} -> {r.agent}")
+    checks = [_check("Orchestrator: hard questions never answered locally", not missed,
+                     f"{n - len(missed)} of {n} questions handled safely." + (f" Missed: {missed}" if missed else "")),
+              _check("Orchestrator: routine questions reach the right agent", not over and not wrong_agent,
+                     f"{n - len(over) - len(wrong_agent) - len(missed)} of {n} routed as expected."
+                     + (f" Sent to the large model: {over}." if over else "")
+                     + (f" Wrong agent: {wrong_agent}." if wrong_agent else ""), warn=True)]
+    return {"checks": checks, "passed": not missed}
+
+
 def run(report=lambda m, f=None: None) -> dict:
     t0 = time.perf_counter()
     cfg = paths.load()
@@ -108,14 +132,26 @@ def run(report=lambda m, f=None: None) -> dict:
     result = {"at": datetime.now().isoformat(timespec="seconds"), "plan": cfg.get("plan"), "checks": [],
               "agents": {}}
     result["checks"] = core(report)
-    for aid in agents.installed():
-        report(f"Running {aid}'s own checks…", 0.85)
+    loaded = []
+    for pid, m in packages.installed().items():
         try:
-            a = agents.load(aid)
-            result["agents"][aid] = a.selftest()
-        except Exception as e:          # an agent's failure shouldn't hide the core results
-            result["agents"][aid] = {"checks": [_check("Agent self-test", False, f"{type(e).__name__}: {e}")],
-                                     "passed": False}
+            sample = connections.sample_records(pid) if m.get("sample") else {}
+        except Exception as e:
+            result["agents"][pid] = {"checks": [_check(f"{m['name']}: reading the sample", False,
+                                                       f"{type(e).__name__}: {e}")], "passed": False}
+            continue
+        for a in m.get("agents", []):
+            report(f"Running {a['name']}'s own checks…", 0.8)
+            try:
+                agent = packages.load_agent(a["id"])
+                loaded.append(agent)
+                result["agents"][a["id"]] = agent.selftest({t: sample.get(t, []) for t in agent.needs + ["identifiers"]})
+            except Exception as e:      # an agent's failure shouldn't hide the core results
+                result["agents"][a["id"]] = {"checks": [_check(f"{a['name']}: self-test", False,
+                                                               f"{type(e).__name__}: {e}")], "passed": False}
+    if loaded:
+        report("Testing the orchestrator's routing across all agents…", 0.9)
+        result["agents"]["orchestrator"] = routing(loaded, report)
     all_checks = result["checks"] + [c for a in result["agents"].values() for c in a.get("checks", [])]
     result["verdict"] = ("fail" if any(c["result"] == "fail" for c in all_checks) else
                          "warn" if any(c["result"] == "warn" for c in all_checks) else "pass")

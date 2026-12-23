@@ -32,13 +32,23 @@ def main(argv=None) -> int:
     sub.add_parser("stop", help="stop the model server this tool started")
     sub.add_parser("status", help="show the setup and whether the model is running")
     sub.add_parser("selftest", help="test the model and installed agents on this machine")
-    a = sub.add_parser("agents", help="list, install or remove agents")
-    a.add_argument("action", choices=["list", "install", "remove", "sample", "ingest"])
-    a.add_argument("id", nargs="?")
-    a.add_argument("--delete-data", action="store_true")
-    q = sub.add_parser("ask", help="ask an agent a question")
-    q.add_argument("id")
+    pk = sub.add_parser("packages", help="list, install or remove packages (connectors and agents)")
+    pk.add_argument("action", choices=["list", "install", "remove", "sample"])
+    pk.add_argument("id", nargs="?")
+    pk.add_argument("--delete-data", action="store_true")
+    so = sub.add_parser("sources", help="your sources and their consents")
+    so.add_argument("action", choices=["list", "connectors", "add", "refresh", "renew", "revoke"])
+    so.add_argument("id", nargs="?", help="a connector id (add) or a source id")
+    so.add_argument("--path", help="the folder to read (folder connectors)")
+    so.add_argument("--pattern", help="which files, such as *.csv")
+    so.add_argument("--label")
+    so.add_argument("--days", type=int, default=90, help="how long the consent lasts: 30, 90 or 365")
+    so.add_argument("--yes", action="store_true", help="give consent without the prompt")
+    q = sub.add_parser("ask", help="ask a question; the orchestrator picks the agent")
     q.add_argument("question")
+    q.add_argument("--agent", help="ask one agent only")
+    au = sub.add_parser("audit", help="show the recent history of access, routing and sending")
+    au.add_argument("-n", type=int, default=30)
     c = sub.add_parser("config", help="show or change settings")
     c.add_argument("--catalogue", help="path or https URL of the agent catalogue")
     u = sub.add_parser("ui", help="open the guided setup page in your browser")
@@ -76,10 +86,12 @@ def main(argv=None) -> int:
         from . import runtime
         print("Stopped." if runtime.stop() else "Nothing to stop.")
     elif args.cmd == "status":
-        from . import agents, runtime
+        from . import connections, packages, runtime
         cfg = paths.load()
         _print({"home": str(paths.HOME), "plan": cfg.get("plan"), "running": runtime.is_running(cfg),
-                "agents": list(agents.installed()), "large_model": cfg["large_model"]})
+                "packages": list(packages.installed()), "agents": list(packages.agents_meta()),
+                "sources": [f"{c['label']} ({c['status']['result']})" for c in connections.all_connections()],
+                "large_model": cfg["large_model"]})
     elif args.cmd == "selftest":
         from . import selftest
         r = selftest.run(_report)
@@ -87,32 +99,91 @@ def main(argv=None) -> int:
             print(f"  [{c['result'].upper():4}] {c['name']}: {c['detail']}")
         print(f"Verdict: {r['verdict']} ({r['seconds']} s)")
         return 0 if r["verdict"] != "fail" else 2
-    elif args.cmd == "agents":
-        from . import agents
+    elif args.cmd == "packages":
+        from . import connections, packages
         if args.action == "list":
-            have = agents.installed()
-            for e in agents.catalogue().get("agents", []):
+            have = packages.installed()
+            for e in packages.catalogue().get("packages", []):
                 mark = f"installed {have[e['id']]['version']}" if e["id"] in have else "available"
                 print(f"  {e['id']:<16} {e['version']:<8} {mark:<18} {e['name']}")
+                for c in e.get("connectors", []):
+                    print(f"      connector {c['id']:<22} {c['kind']:<7} provides {', '.join(c['provides'])}")
+                for a in e.get("agents", []):
+                    print(f"      agent     {a['id']:<22} needs {', '.join(a['needs'])}")
         elif not args.id:
-            print("Give an agent id.")
+            print("Give a package id.")
             return 1
         elif args.action == "install":
-            m = agents.install(args.id, _report)
-            print(f"Installed {m['name']} {m['version']}. Its folder: {paths.agent_data(args.id) / 'inbox'}")
+            m = packages.install(args.id, _report)
+            print(f"Installed {m['name']} {m['version']}. Add a source with `tgagent sources add <connector> --path <folder>`.")
         elif args.action == "remove":
-            agents.remove(args.id, delete_data=args.delete_data)
-            print("Removed.")
+            packages.remove(args.id, delete_data=args.delete_data)
+            print("Removed, with the sources that used its connectors.")
         elif args.action == "sample":
-            ag = agents.load(args.id)
-            print("Added:", ", ".join(ag.sample_data(ag.ctx.inbox)))
-        elif args.action == "ingest":
-            _print(agents.load(args.id).ingest({}))
+            for r in connections.add_samples(args.id, _report):
+                print(f"  {r['result']:<8} {r['message']}")
+    elif args.cmd == "sources":
+        from . import connections, packages
+        if args.action == "connectors":
+            for cid, m in packages.connectors().items():
+                print(f"  {cid:<24} {m['kind']:<7} provides {', '.join(m['provides'])}  ({m['name']})")
+        elif args.action == "list":
+            for c in connections.all_connections():
+                live = "live" if connections.consent_live(c) else "EXPIRED"
+                print(f"  {c['id']}  {c['label']:<40} {c['status']['result']:<8} consent {live} until "
+                      f"{c['consent']['expires']}  {c['consent']['where']}")
+        elif not args.id:
+            print("Give a connector id (for add) or a source id.")
+            return 1
+        elif args.action == "add":
+            meta = packages.connectors().get(args.id)
+            if not meta:
+                print(f"No connector {args.id}. See `tgagent sources connectors`.")
+                return 1
+            cfg = {"path": args.path, "pattern": args.pattern}
+            text = connections.consent_text(meta, {"path": args.path or "?", "pattern": args.pattern or
+                                                   meta.get("folder", {}).get("pattern", "*")})
+            print(f"Consent for {meta['name']}:")
+            for k in ("where", "sees", "can_do", "network", "purpose", "tools", "never"):
+                if k in text:
+                    print(f"  {k:<8} {text[k] if isinstance(text[k], str) else ', '.join(text[k])}")
+            print(f"  until    {args.days} days from today; revoke any time with `tgagent sources revoke <id>`")
+            if not args.yes and input("Give this consent? [y/N] ").strip().lower() != "y":
+                print("Nothing was added.")
+                return 1
+            c = connections.add(args.id, cfg, label=args.label or "", expires_days=args.days)
+            print(f"Added {c['id']}. Read it now with `tgagent sources refresh {c['id']}`.")
+        elif args.action == "refresh":
+            c = connections.get(args.id)
+            meta = packages.connectors()[c["connector"]]
+            opts = {}
+            for o in meta.get("refresh_options", []):
+                import getpass
+                v = getpass.getpass(o["label"] + ": ") if o.get("secret") else input(o["label"] + ": ")
+                if v:
+                    opts[o["id"]] = v
+            r = connections.refresh(args.id, opts, _report)
+            print(f"{r['result']}: {r['message']}")
+            for f in r.get("files", []):
+                print(f"  {f['status']:<8} {f['file']}  {f['detail']}")
+        elif args.action == "renew":
+            c = connections.renew(args.id, args.days)
+            print(f"Consent renewed until {c['consent']['expires']}.")
+        elif args.action == "revoke":
+            connections.revoke(args.id)
+            print("Revoked: the source, its records and any stored sign-in were deleted.")
     elif args.cmd == "ask":
-        from . import agents, pipeline
-        r = pipeline.answer(agents.load(args.id), args.question)
+        from . import pipeline, runtime
+        if not runtime.is_running(paths.load()):
+            print("The small model isn't running. Start it with `tgagent start`.")
+            return 1
+        r = pipeline.answer(args.question, agent_id=args.agent)
         r.pop("payload", None)
         _print(r)
+    elif args.cmd == "audit":
+        from . import audit
+        for e in audit.tail(args.n):
+            print(json.dumps(e, ensure_ascii=False))
     elif args.cmd == "config":
         if args.catalogue:
             paths.update(catalogue=args.catalogue)

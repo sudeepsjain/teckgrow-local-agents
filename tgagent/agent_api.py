@@ -1,16 +1,28 @@
-"""What an agent is.
+"""What connectors and agents are.
 
-An agent is a folder with an `agent.json` manifest and an `agent.py` that defines `Agent`,
-a subclass of BaseAgent. The core does the shared work: running the small model, routing,
-masking, the leak check, the injection guard, the encrypted store and the large-model call.
-The agent supplies what is specific to its data:
+A CONNECTOR brings one source's data in, as records of the types it declares in package.json.
+It never answers questions. Two kinds:
 
-    ingest()          read the files in its inbox into records
-    facts()           compute the facts for a routine question, in plain code
-    build_vault()     the identifiers it knows about, for masking
-    masked_context()  the minimum, masked summary a large model needs for a hard question
+    folder   module functions:
+               detect(path) -> bool                  is this file in my format?
+               parse(path, options) -> {type: [records]}
+             Raise an exception if a file looks like yours but doesn't parse: the source is then
+             reported as broken instead of quietly returning nothing.
 
-Agents can be about anything: bank statements, a film diary, a reading list.
+    mcp      module function:
+               async fetch(call, report) -> {type: [records]}
+             `call(tool, arguments)` reaches the MCP server, but only for the tools and argument
+             values listed in the manifest's mcp.allow; anything else raises. The model never
+             sees these tools: connectors are plain code, run when you refresh a source.
+
+An AGENT answers questions from the record types it declares (`needs`). It never reads a
+source, so a new connector feeds it with no change. A subclass of BaseAgent supplies:
+
+    intents            routine topics it covers, for the orchestrator's router
+    prepare()          optional: derive things from new records (e.g. sort transactions)
+    facts()            compute the facts for a routine question, in plain code
+    build_vault()      the identifiers it knows about, for masking
+    masked_context()   the minimum, masked summary a large model needs for a hard question
 """
 from __future__ import annotations
 
@@ -25,43 +37,49 @@ from .store import Store
 @dataclass
 class Context:
     agent_id: str
-    root: Path          # the agent's code folder
-    store: Store
-
-    @property
-    def inbox(self) -> Path:
-        return self.store.inbox
+    package: str
+    root: Path          # the package's folder
+    store: Store        # the agent's own encrypted state and outbox
 
 
 class BaseAgent:
     # Set by the subclass
     name: str = "Agent"
-    data_description: str = "data"            # "bank statements and investments", "film diary"
+    data_description: str = "data"            # "holdings and bank balances", "film diary"
     intents: dict[str, str] = {}              # intent -> what routine questions it covers
     routing_hints: list[str] = []             # extra lines for the router prompt
     escalate: str | None = None               # regex: questions that always go to the large model
     explain_style: str = ""                   # extra instructions for local explanations
     llm_instructions: str = ""                # extra instructions for the large model
     examples: list[str] = []                  # sample questions for the UI
+    routing_tests: list[tuple[str, str]] = [] # (question, "routine" | "hard") for the self-test
+    stale_days: int | None = 60               # warn when a source's newest record is older; None: never
 
     def __init__(self, ctx: Context):
         self.ctx = ctx
         self.manifest: dict = {}
+        self.needs: list[str] = []
 
     # ---- required ---------------------------------------------------------------------
-    def ingest(self) -> dict:
-        raise NotImplementedError
-
     def facts(self, intent: str, question: str, data: dict) -> dict:
         raise NotImplementedError
-
-    def build_vault(self, data: dict) -> Vault:
-        return Vault()
 
     def masked_context(self, data: dict, vault: Vault, question: str) -> str:
         raise NotImplementedError
 
     # ---- optional ---------------------------------------------------------------------
+    def prepare(self, data: dict, report=lambda m, f=None: None) -> dict:
+        """Called after a source this agent needs is refreshed. Save derived data with
+        self.ctx.store.save(); return a short summary for the person."""
+        return {}
+
+    def view(self, data: dict) -> dict:
+        """The records plus anything prepare() derived, as facts() and masked_context() expect."""
+        return data
+
+    def build_vault(self, data: dict) -> Vault:
+        return Vault()
+
     def format_value(self, path: str, value) -> str:
         """How a fact is shown to the small model. `path` is the dotted path, e.g. "top_holding.pct"."""
         return str(value)
@@ -69,12 +87,9 @@ class BaseAgent:
     def leak_extra(self, text: str) -> list[str]:
         return []
 
-    def sample_data(self, dest: Path) -> list[str]:
-        """Write made-up demo files into dest; return their names."""
-        return []
-
-    def selftest(self) -> dict:
-        """Agent-specific checks on this machine. Return {"checks": [...], "passed": bool}."""
+    def selftest(self, sample: dict) -> dict:
+        """Agent-specific checks on this machine, given the package's made-up sample records.
+        Return {"checks": [...], "passed": bool}."""
         return {"checks": [], "passed": True}
 
     def escalate_rx(self) -> re.Pattern | None:

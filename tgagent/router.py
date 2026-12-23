@@ -1,15 +1,17 @@
-"""Routing: the small model reads every question first and decides whether it is routine.
+"""The orchestrator's routing: the small model reads every question first.
 
-Fixed rules then lean towards escalation: decisions, advice and anything the agent marks
-as sensitive always go to the large model, because a small model that underestimates a
-question answers it fluently and nobody notices. Unreadable output also escalates.
+It picks the agent and the topic, and decides whether the question is routine (answer here)
+or hard (needs the large model). Fixed rules then lean towards escalation: decisions,
+advice and anything an agent marks as sensitive always go to the large model, because a
+small model that underestimates a question answers it fluently and nobody notices. If the
+router's output can't be read, the question escalates too.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass
 
-from . import slm
+from . import audit, slm
 
 CORE_ESCALATE = re.compile(
     r"\b(should|shall|would it|is it (better|wise|worth)|recommend|advice|advise|suggest|what should|"
@@ -19,6 +21,7 @@ CORE_ESCALATE = re.compile(
 @dataclass
 class Route:
     kind: str
+    agent: str
     intent: str
     reason: str
     escalated_by_rule: bool = False
@@ -28,46 +31,60 @@ class Route:
         return asdict(self)
 
 
-def _system(agent) -> str:
-    intents = list(agent.intents) + ["general"]
+def _choices(agents: list) -> list[str]:
+    return [f"{a.ctx.agent_id}.{i}" for a in agents for i in [*a.intents, "general"]]
+
+
+def _system(agents: list) -> str:
     lines = [
-        f"You route questions for {agent.name}, an assistant on the user's laptop that answers from the user's "
-        f"own {agent.data_description}.",
+        "You route questions for an assistant on the user's laptop that answers from the user's own data. "
+        "It has these agents, each with its own data and topics:",
+    ]
+    for a in agents:
+        lines.append(f"- {a.ctx.agent_id} ({a.name}): data = {a.data_description}. Topics: " +
+                     "; ".join(f"{a.ctx.agent_id}.{k}: {v}" for k, v in a.intents.items()) +
+                     f"; {a.ctx.agent_id}.general: anything else about this data.")
+        lines += [f"  {h}" for h in a.routing_hints]
+    lines += [
+        "topic: the agent and topic that best fit, from the list above.",
         "All arithmetic, counting and look-ups are done by tested code, so needing a calculation (totals, "
         "averages, counts, percentages) does not make a question hard.",
-        "kind=routine: the answer is a fact or summary of the user's own data. Routine topics: " +
-        "; ".join(f"{k}: {v}" for k, v in agent.intents.items()) + ".",
-        "Checking whether something happened, or finding, counting or ranking items, is routine.",
+        "kind=routine: the answer is a fact or summary of the user's own data. Checking whether something "
+        "happened, or finding, counting or ranking items, is routine.",
         "kind=hard: the question asks for a judgement, recommendation, plan, trade-off or decision (should I, can I "
         "afford, which is better, is it worth, how should I plan, what should I do), or needs knowledge beyond the "
         "user's own data.",
-        "intent: the closest of " + ", ".join(intents) + ".",
-        *agent.routing_hints,
         "reason: at most 12 words. Do not answer the question.",
     ]
     return "\n".join(lines)
 
 
-def _schema(agent) -> dict:
+def _schema(agents: list) -> dict:
     return {"type": "object", "properties": {
         "kind": {"type": "string", "enum": ["routine", "hard"]},
-        "intent": {"type": "string", "enum": list(agent.intents) + ["general"]},
-        "reason": {"type": "string", "maxLength": 120}}, "required": ["kind", "intent", "reason"]}
+        "topic": {"type": "string", "enum": _choices(agents)},
+        "reason": {"type": "string", "maxLength": 120}}, "required": ["kind", "topic", "reason"]}
 
 
-def classify(question: str, agent, use_rules: bool = True) -> Route:
+def classify(question: str, agents: list, use_rules: bool = True) -> Route:
+    if not agents:
+        raise ValueError("No agent has data yet: add a source first.")
+    by_id = {a.ctx.agent_id: a for a in agents}
     try:
-        out = slm.json_call(_system(agent), f"Question: {question}", _schema(agent), max_tokens=120)
-        r = Route(kind=out["kind"], intent=out["intent"], reason=str(out.get("reason", ""))[:200],
+        out = slm.json_call(_system(agents), f"Question: {question}", _schema(agents), max_tokens=120)
+        aid, _, intent = out["topic"].partition(".")
+        if aid not in by_id:
+            raise KeyError(aid)
+        r = Route(kind=out["kind"], agent=aid, intent=intent or "general", reason=str(out.get("reason", ""))[:200],
                   slm_kind=out["kind"])
     except (ValueError, KeyError) as e:
-        r = Route(kind="hard", intent="general", slm_kind="error",
+        r = Route(kind="hard", agent=agents[0].ctx.agent_id, intent="general", slm_kind="error",
                   reason=f"router output unreadable ({type(e).__name__}); escalated")
     if use_rules and r.kind == "routine":
-        rx = agent.escalate_rx()
-        if CORE_ESCALATE.search(question) or (rx and rx.search(question)):
+        rules = [CORE_ESCALATE] + [rx for a in agents if (rx := a.escalate_rx())]   # any agent's rule escalates
+        if any(rx.search(question) for rx in rules):
             r.kind, r.escalated_by_rule = "hard", True
             r.reason = "escalated by rule: asks for a decision, advice or a sensitive topic"
-    agent.ctx.store.audit({"event": "route", "question_chars": len(question), "kind": r.kind,
-                           "intent": r.intent, "slm_kind": r.slm_kind, "escalated_by_rule": r.escalated_by_rule})
+    audit.log("route", question_chars=len(question), kind=r.kind, agent=r.agent, intent=r.intent,
+              slm_kind=r.slm_kind, escalated_by_rule=r.escalated_by_rule)
     return r

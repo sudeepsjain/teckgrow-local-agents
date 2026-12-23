@@ -17,8 +17,9 @@
   <button data-step="machine"><b>1</b> Your machine</button>
   <button data-step="install"><b>2</b> Install the model</button>
   <button data-step="test"><b>3</b> Self-test</button>
-  <button data-step="agents"><b>4</b> Agents</button>
-  <button data-step="ask"><b>5</b> Ask</button>
+  <button data-step="packages"><b>4</b> Packages</button>
+  <button data-step="sources"><b>5</b> Sources</button>
+  <button data-step="ask"><b>6</b> Ask</button>
 </nav>
 
 <main>
@@ -43,10 +44,16 @@
     <div id="test-body"></div>
   </section>
 
-  <section id="agents" class="panel" hidden>
-    <h1>Agents</h1>
-    <p class="lead">An agent knows one kind of data: bank statements, a film diary, a reading list. It reads files you put in its own folder. Before you install one, check what it reads and what it is allowed to do.</p>
-    <div id="agents-body"></div>
+  <section id="packages" class="panel" hidden>
+    <h1>Packages</h1>
+    <p class="lead">A package adds <strong>connectors</strong>, which bring data in from a source, and <strong>agents</strong>, which answer questions from that data. Agents never read a source themselves, so a new connector (say, your broker's MCP server) feeds the agents you already have. Check what each part needs and may do before you install it.</p>
+    <div id="packages-body"></div>
+  </section>
+
+  <section id="sources" class="panel" hidden>
+    <h1>Sources</h1>
+    <p class="lead">A source is one place a connector reads from: a folder you choose, or an MCP server. Each one works like an Account Aggregator consent: what it can see, what it can do, until when, and you can revoke it at any time.</p>
+    <div id="sources-body"></div>
   </section>
 
   <section id="ask" class="panel" hidden>

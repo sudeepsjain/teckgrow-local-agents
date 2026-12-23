@@ -2,7 +2,7 @@
 
 Real CAMS/KFintech statements have a richer layout; for those, the open-source
 `casparser` library is the better parser (run locally, never a hosted service).
-This connector reads the sample layout produced by scripts/make_sample_data.py.
+This connector reads the layout of the made-up sample statement.
 """
 from __future__ import annotations
 
@@ -39,13 +39,15 @@ def asset_class(name: str) -> tuple[str, str]:
     return "equity", "Diversified equity"
 
 
-def parse(path: Path, password: str | None = None) -> dict:
+def parse(path: Path, options: dict | None = None) -> dict:
     from . import ConnectorError, num
+
+    password = (options or {}).get("password")
 
     reader = PdfReader(str(path))
     if reader.is_encrypted:
         if not password:
-            raise ConnectorError(f"{NAME}: {path.name} is password-protected; enter its password when reading files")
+            raise ConnectorError(f"{NAME}: {path.name} is password-protected; enter its password when you refresh this source")
         if not reader.decrypt(password):
             raise ConnectorError(f"{NAME}: wrong password for {path.name}")
     lines = [ln.strip() for page in reader.pages for ln in (page.extract_text() or "").splitlines()]

@@ -1,7 +1,7 @@
 """The large model, on call: the only component that sends anything off the device.
 
 It receives the masked summary and the masked question, nothing else. Every payload is
-written to the agent's outbox before anything is sent, so you can see exactly what would
+written to the answering agent's outbox before anything is sent, so you can see exactly what would
 leave. Sending is off until you turn it on, and then happens only when you approve a
 specific request.
 """
@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import paths
+from . import audit, paths
 
 CORE_SYSTEM = (
     "You help a person think through a question about their own data. You see a masked summary: names "
@@ -35,7 +35,7 @@ def save_outbox(agent, payload: dict) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     p = out / f"{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.json"
     p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    agent.ctx.store.audit({"event": "outbox", "file": p.name, "chars": len(json.dumps(payload))})
+    audit.log("outbox", agent=agent.ctx.agent_id, file=p.name, chars=len(json.dumps(payload)))
     return p
 
 
@@ -63,8 +63,9 @@ def send(agent, payload_file: Path) -> dict:
         return {"error": f"The API returned an error ({e.status_code})."}
     except anthropic.APIConnectionError:
         return {"error": "Couldn't reach the API."}
-    agent.ctx.store.audit({"event": "sent", "file": payload_file.name, "seconds": round(time.perf_counter() - t0, 1),
-                           "input_tokens": resp.usage.input_tokens, "output_tokens": resp.usage.output_tokens})
+    audit.log("sent", agent=agent.ctx.agent_id, file=payload_file.name, model=payload["model"],
+              seconds=round(time.perf_counter() - t0, 1), input_tokens=resp.usage.input_tokens,
+              output_tokens=resp.usage.output_tokens)
     if resp.stop_reason == "refusal":
         return {"error": "The model declined this question."}
     return {"text": "".join(b.text for b in resp.content if b.type == "text")}

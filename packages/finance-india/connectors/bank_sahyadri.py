@@ -17,7 +17,7 @@ def detect(path: Path) -> bool:
     return head.startswith("Sahyadri Bank")
 
 
-def parse(path: Path) -> dict:
+def parse(path: Path, options: dict | None = None) -> dict:
     from . import ConnectorError, num
 
     lines = path.read_text(encoding="utf-8").splitlines()

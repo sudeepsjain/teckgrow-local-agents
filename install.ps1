@@ -5,7 +5,7 @@
 .DESCRIPTION
   1. Downloads uv (Astral's Python manager), pinned to one version and checked against its SHA-256.
   2. Uses uv to install a private Python 3.12 and a virtual environment. Your system Python isn't touched.
-  3. Installs the tool and copies the agent catalogue.
+  3. Installs the tool and copies the package catalogue.
   4. Checks your processor, graphics, NPU and memory.
   5. Opens the setup page in your browser, where you choose and install the model.
 
@@ -13,7 +13,7 @@
   `tgagent stop` and delete that folder.
 
 .PARAMETER Source
-  Folder holding the tool's source (pyproject.toml, catalogue.json, agents\). Defaults to the folder
+  Folder holding the tool's source (pyproject.toml, catalogue.json, packages\). Defaults to the folder
   this script is in.
 
 .EXAMPLE
@@ -90,12 +90,12 @@ Step 'Installing TeckGrow Local Agents'
 if ($LASTEXITCODE) { throw 'Installing the tool failed.' }
 $Tg = Join-Path $Venv 'Scripts\tgagent.exe'
 
-# ---- 3. agent catalogue ---------------------------------------------------------------
+# ---- 3. package catalogue -------------------------------------------------------------
 $Cat = Join-Path $InstallDir 'catalogue'
 if (Test-Path $Cat) { Remove-Item $Cat -Recurse -Force }
 New-Item -ItemType Directory -Force $Cat | Out-Null
 Copy-Item (Join-Path $Source 'catalogue.json') $Cat
-Copy-Item (Join-Path $Source 'agents') $Cat -Recurse
+Copy-Item (Join-Path $Source 'packages') $Cat -Recurse
 Get-ChildItem $Cat -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
 & $Tg config --catalogue (Join-Path $Cat 'catalogue.json') | Out-Null
 

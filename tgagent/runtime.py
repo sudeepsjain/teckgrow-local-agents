@@ -94,7 +94,9 @@ def is_running(cfg: dict | None = None) -> bool:
     ep = endpoint(cfg)
     try:
         path = "/v1/models"
-        return httpx.get(ep["url"] + path, headers=ep["headers"], timeout=3).status_code == 200
+        # Windows waits ~2 s before reporting a refused local port, so give up on connecting sooner
+        return httpx.get(ep["url"] + path, headers=ep["headers"],
+                         timeout=httpx.Timeout(3, connect=0.5)).status_code == 200
     except httpx.HTTPError:
         return False
 

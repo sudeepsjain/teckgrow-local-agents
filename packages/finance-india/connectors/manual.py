@@ -12,7 +12,7 @@ def detect(path: Path) -> bool:
     return path.name in ("manual_assets.csv", "profile.json")
 
 
-def parse(path: Path) -> dict:
+def parse(path: Path, options: dict | None = None) -> dict:
     from . import ConnectorError, num
 
     if path.name == "profile.json":

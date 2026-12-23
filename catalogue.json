@@ -1,97 +1,209 @@
 {
-  "schema": 1,
-  "name": "TeckGrow agents",
-  "agents": [
+  "schema": 2,
+  "name": "TeckGrow packages",
+  "packages": [
     {
       "id": "finance-india",
       "name": "Personal finance (India)",
-      "version": "0.1.0",
-      "description": "Reads your bank statements, broker holdings, mutual fund statement (CAS) and other assets on your machine. Answers questions about net worth, spending, SIPs and goals locally; masks hard questions before they can go to a large model.",
+      "version": "0.2.0",
+      "description": "Two agents, Portfolio and Cash flow and goals, plus connectors for bank statements, your mutual fund statement (CAS), a broker holdings export, Zerodha Kite through its official MCP server, and assets you type in. Routine questions are answered on your machine; hard ones are masked before they can go to a large model.",
       "category": "Finance",
       "author": "TeckGrow",
-      "min_core": "0.1.0",
-      "reads": [
+      "min_core": "0.2.0",
+      "connectors": [
         {
-          "label": "Bank statements",
-          "files": "CSV",
-          "help": "Download the CSV statement from your bank's website. This version reads the two sample bank layouts; more banks are planned."
+          "id": "bank-statements",
+          "name": "Bank statements (CSV)",
+          "kind": "folder",
+          "entry": "connectors/banks.py",
+          "provides": [
+            "transactions",
+            "accounts",
+            "identifiers"
+          ],
+          "description": "CSV statements downloaded from your bank's website. This version reads the two sample bank layouts; more banks are planned, one module each.",
+          "folder": {
+            "pattern": "*.csv",
+            "help": "The folder where you save your bank's CSV statements."
+          }
         },
         {
-          "label": "Broker holdings",
-          "files": "CSV",
-          "help": "Your broker's holdings export (Kite-style columns)."
+          "id": "cas-pdf",
+          "name": "Mutual fund statement (CAS PDF)",
+          "kind": "folder",
+          "entry": "connectors/funds_cas.py",
+          "provides": [
+            "holdings",
+            "sip_purchases",
+            "identifiers"
+          ],
+          "description": "The consolidated account statement from CAMS or KFintech, read on this machine. It's password-protected, usually with your PAN; you enter the password each time you refresh and it isn't stored.",
+          "folder": {
+            "pattern": "*.pdf",
+            "help": "The folder where you save your CAS PDFs."
+          },
+          "refresh_options": [
+            {
+              "id": "password",
+              "label": "CAS password (usually your PAN)",
+              "secret": true
+            }
+          ]
         },
         {
-          "label": "Mutual fund statement (CAS)",
-          "files": "PDF",
-          "help": "The consolidated account statement from CAMS or KFintech. It's password-protected, usually with your PAN; you enter the password when reading files and it isn't stored."
+          "id": "broker-holdings-csv",
+          "name": "Broker holdings export (CSV)",
+          "kind": "folder",
+          "entry": "connectors/broker_kite.py",
+          "provides": [
+            "holdings",
+            "identifiers"
+          ],
+          "description": "A holdings file downloaded from your broker's console (Kite-style columns).",
+          "folder": {
+            "pattern": "*.csv",
+            "help": "The folder where you save holdings exports."
+          }
         },
         {
-          "label": "Other assets and goals",
-          "files": "manual_assets.csv, profile.json",
-          "help": "EPF, NPS, loans and your goals, entered by hand."
+          "id": "zerodha-kite-mcp",
+          "name": "Zerodha Kite (MCP, read-only)",
+          "kind": "mcp",
+          "entry": "connectors/kite_mcp.py",
+          "provides": [
+            "holdings",
+            "accounts",
+            "identifiers"
+          ],
+          "description": "Your Zerodha holdings, mutual funds and funds balance, live from Zerodha's official MCP server. You log in on Kite's own page; this tool never sees your password. It can only read: the tools for placing or changing orders are blocked before any request is sent.",
+          "purpose": "Let your agents see your Zerodha holdings and balance.",
+          "mcp": {
+            "url": "https://mcp.kite.trade/mcp",
+            "hosts": [
+              "mcp.kite.trade"
+            ],
+            "allow": {
+              "portfolio": {
+                "mode": [
+                  "holdings",
+                  "margins"
+                ],
+                "type": [
+                  "full"
+                ],
+                "from": "*",
+                "limit": "*"
+              },
+              "mutual_funds": {
+                "mode": [
+                  "holdings"
+                ]
+              }
+            },
+            "never": "Orders (place, modify, cancel), GTT, alerts, positions, your profile, and logging out"
+          }
+        },
+        {
+          "id": "manual-entries",
+          "name": "Assets, loans and goals you type in",
+          "kind": "folder",
+          "entry": "connectors/manual.py",
+          "provides": [
+            "assets",
+            "liabilities",
+            "profile",
+            "identifiers"
+          ],
+          "description": "manual_assets.csv for EPF, NPS, gold and loans, and profile.json for your goals and the names to mask. Use the sample files as templates.",
+          "folder": {
+            "pattern": "*",
+            "help": "The folder holding manual_assets.csv and profile.json."
+          }
+        }
+      ],
+      "agents": [
+        {
+          "id": "portfolio",
+          "name": "Portfolio",
+          "entry": "agents/portfolio.py",
+          "needs": [
+            "holdings",
+            "accounts",
+            "assets",
+            "liabilities",
+            "profile"
+          ],
+          "description": "Net worth, allocation, holdings, concentration and balances, from whichever sources you've added."
+        },
+        {
+          "id": "cashflow",
+          "name": "Cash flow and goals",
+          "entry": "agents/cashflow.py",
+          "needs": [
+            "transactions",
+            "accounts",
+            "holdings",
+            "assets",
+            "liabilities",
+            "profile",
+            "sip_purchases"
+          ],
+          "description": "Income, spending, SIP checks, emergency money and progress towards your goals."
         }
       ],
       "permissions": {
-        "files": "Only its own inbox folder",
-        "network": "None",
         "large_model": "Masked summaries, only when you approve each request"
       },
-      "ingest_options": [
-        {
-          "id": "cas_password",
-          "label": "CAS PDF password (usually your PAN)",
-          "secret": true
-        }
-      ],
       "sample_note": "The sample is a made-up household. Its CAS password is the made-up PAN ABCPN1234K.",
-      "examples": [
-        "What is my net worth?",
-        "Did all my SIPs go through in November?",
-        "How many months of expenses does my emergency money cover?",
-        "Can I meet my home down payment goal without selling more than half my Infosys shares?"
-      ],
       "source": {
         "type": "folder",
-        "path": "agents/finance-india"
+        "path": "packages/finance-india"
       }
     },
     {
       "id": "movie-notes",
       "name": "Movie notes",
-      "version": "0.1.0",
-      "description": "Reads your film diary and watchlist. Answers what you rated, what you watched and with whom on your machine; recommendation questions can go to a large model with the people's names masked.",
+      "version": "0.2.0",
+      "description": "An example outside finance: a connector for your film diary and watchlist, and an agent that answers what you rated, what you watched and with whom. Recommendation questions can go to a large model with people's names masked.",
       "category": "Example",
       "author": "TeckGrow",
-      "min_core": "0.1.0",
-      "reads": [
+      "min_core": "0.2.0",
+      "connectors": [
         {
-          "label": "Film diary",
-          "files": "CSV",
-          "help": "Columns: title, year, genres (separated by |), rating (1-5), watched_on (YYYY-MM-DD), watched_with (separated by ;), notes."
-        },
+          "id": "film-diary-csv",
+          "name": "Film diary and watchlist (CSV)",
+          "kind": "folder",
+          "entry": "connectors/film_csv.py",
+          "provides": [
+            "films",
+            "watchlist"
+          ],
+          "description": "diary.csv (title, year, genres, rating, watched_on, watched_with, notes) and watchlist.csv (title, year, genres, added_on, suggested_by), as exported from a film app or kept by hand.",
+          "folder": {
+            "pattern": "*.csv",
+            "help": "The folder with your diary and watchlist CSVs."
+          }
+        }
+      ],
+      "agents": [
         {
-          "label": "Watchlist",
-          "files": "CSV",
-          "help": "Columns: title, year, genres, added_on, suggested_by."
+          "id": "movies",
+          "name": "Movie notes",
+          "entry": "agents/movies.py",
+          "needs": [
+            "films",
+            "watchlist"
+          ],
+          "description": "What you rated, what you watched when and with whom, and what's on your watchlist."
         }
       ],
       "permissions": {
-        "files": "Only its own inbox folder",
-        "network": "None",
-        "large_model": "Masked taste summary, only when you approve each request"
+        "large_model": "A masked summary of your taste, only when you approve each request"
       },
-      "ingest_options": [],
       "sample_note": "The sample diary and the people in it are made up.",
-      "examples": [
-        "What did I rate Dune: Part Two?",
-        "Which films did I rate 5 stars?",
-        "How many films did I watch in March?",
-        "What should I watch tonight from my watchlist?"
-      ],
       "source": {
         "type": "folder",
-        "path": "agents/movie-notes"
+        "path": "packages/movie-notes"
       }
     }
   ]
