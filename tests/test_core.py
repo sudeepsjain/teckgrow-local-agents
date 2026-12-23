@@ -203,6 +203,18 @@ def test_masked_context_has_no_identity_or_rupees(home):
         assert masking.leak_check(ctx, v, a.leak_extra) == []
 
 
+def test_data_dates_pass_the_leak_check(home):
+    from tgagent import masking, pipeline
+    packages = _install_all()
+    _sample_sources("finance-india")
+    a = packages.load_agent("portfolio")
+    data, prov = pipeline.agent_data(a)
+    v = a.build_vault(data)
+    line = "Data dates: " + pipeline.data_dates(prov)
+    assert "Nov 2026" in line and not re.search(r"\d{4}-\d{2}-\d{2}", line)
+    assert masking.leak_check(a.masked_context(data, v, "") + "\n" + line, v, a.leak_extra) == []
+
+
 def test_movie_facts_without_model(home):
     from tgagent import pipeline
     packages = _install_all()

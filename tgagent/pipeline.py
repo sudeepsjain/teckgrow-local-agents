@@ -68,6 +68,15 @@ def verify_numbers(answer: str, facts_text: str, question: str = "") -> list[str
     return bad
 
 
+def data_dates(prov: dict) -> str:
+    """How fresh each kind of data is, by month only: a full date looks like an account number to the
+    leak check, and the large model doesn't need the day."""
+    months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    return "; ".join(sorted({f"{', '.join(t for t in x['types'] if t != 'identifiers')} as of "
+                             f"{months[int(x['as_of'][5:7]) - 1]} {x['as_of'][:4]}"
+                             for x in prov["sources"] if x.get("as_of")}))
+
+
 def ready_agents() -> list:
     """Agents with at least one record they need, from a source whose consent is live."""
     conns = connections.live()
@@ -101,8 +110,9 @@ def _all_identifiers() -> list[str]:
 
 
 def provenance_lines(prov: dict) -> list[str]:
-    lines = [f"data_from: {s['source']} (as of {s['as_of']})" for s in prov["sources"]]
-    lines += [f"warning_old_data: {s}" for s in prov["stale"]]
+    """Warnings the explanation must mention. Which sources were used is shown next to every answer
+    by the interface, not left to the small model, which tends to credit the wrong source."""
+    lines = [f"warning_old_data: {s}" for s in prov["stale"]]
     lines += [f"warning_missing: no {t} from any source" for t in prov["missing"]]
     lines += [f"warning_broken_source: {b} failed at its last refresh" for b in prov["broken"]]
     return lines
@@ -110,16 +120,25 @@ def provenance_lines(prov: dict) -> list[str]:
 
 def answer(question: str, agent_id: str | None = None, use_rules: bool = True) -> dict:
     t0 = time.perf_counter()
-    agents = ready_agents()
+    # route across every installed agent, so a question about data you haven't connected yet goes to
+    # the agent that would hold it (and says so) instead of the closest agent that has data
+    agents = [packages.load_agent(a) for a in packages.agents_meta()]
     if agent_id:
         agents = [a for a in agents if a.ctx.agent_id == agent_id]
-        if not agents:
-            raise ValueError("That agent has no data yet: add a source it reads.")
+    if not agents:
+        raise ValueError("No agent to ask: install a package first.")
     route = router.classify(question, agents, use_rules=use_rules)
     agent = next(a for a in agents if a.ctx.agent_id == route.agent)
-    data, prov = agent_data(agent)
     out: dict = {"question": question, "route": route.to_dict(), "agent": agent.ctx.agent_id,
-                 "agent_name": agent.name, "provenance": prov}
+                 "agent_name": agent.name}
+    if agent.ctx.agent_id not in {a.ctx.agent_id for a in ready_agents()}:
+        kinds = ", ".join(t for t in agent.needs if t not in ("identifiers", "profile"))
+        out.update(status="no_data", seconds=round(time.perf_counter() - t0, 1),
+                   answer=f"This is a question for the {agent.name} agent, which has no data yet. Add a source "
+                          f"that brings in {kinds}, or try its sample data, then ask again.")
+        return out
+    data, prov = agent_data(agent)
+    out["provenance"] = prov
 
     if route.kind == "routine":
         facts = agent.facts(route.intent, question, data)
@@ -142,9 +161,9 @@ def answer(question: str, agent_id: str | None = None, use_rules: bool = True) -
         vault.secret(ident)
     masked_q = masking.mask_text(question, vault)
     ctx = agent.masked_context(data, vault, question)
-    dates = sorted({f"{', '.join(x['types'])} as of {x['as_of']}" for x in prov["sources"]})
+    dates = data_dates(prov)
     if dates:
-        ctx += "\nData dates: " + "; ".join(dates) + "."
+        ctx += "\nData dates: " + dates + "."
     if prov["missing"]:
         ctx += "\nNot available: " + ", ".join(prov["missing"]) + "."
     problems = masking.leak_check(ctx + "\n" + masked_q, vault, agent.leak_extra)

@@ -47,6 +47,7 @@ def main(argv=None) -> int:
     q = sub.add_parser("ask", help="ask a question; the orchestrator picks the agent")
     q.add_argument("question")
     q.add_argument("--agent", help="ask one agent only")
+    q.add_argument("--json", action="store_true", help="print the full result as JSON")
     au = sub.add_parser("audit", help="show the recent history of access, routing and sending")
     au.add_argument("-n", type=int, default=30)
     c = sub.add_parser("config", help="show or change settings")
@@ -179,7 +180,20 @@ def main(argv=None) -> int:
             return 1
         r = pipeline.answer(args.question, agent_id=args.agent)
         r.pop("payload", None)
-        _print(r)
+        if "--json" in sys.argv:
+            _print(r)
+            return 0
+        print(f"[{r['agent_name']} agent · {r['route']['intent']} · {r['status'].replace('_', ' ')}]")
+        print(r["answer"])
+        prov = r.get("provenance")
+        if prov:
+            print("Based on: " + "; ".join(f"{s['source']} (as of {s['as_of']})" for s in prov["sources"]))
+            for w in prov["stale"] + [f"no {t} from any source" for t in prov["missing"]] + prov["broken"]:
+                print("Warning: " + w)
+        if r.get("masked_question"):
+            print("\nWould send (masked):\n" + r["masked_question"] + "\n\n" + r["masked_context"])
+            print(f"\nNothing was sent. The exact request is saved in {r.get('outbox')}. "
+                  "To send it, use the setup page (tgagent ui).")
     elif args.cmd == "audit":
         from . import audit
         for e in audit.tail(args.n):

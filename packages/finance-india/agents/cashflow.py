@@ -86,8 +86,19 @@ class Agent(FinanceAgent):
             else:
                 missing.append(t)
             txns.append(t)
-        if missing:                                  # not prepared yet: fixed rules only, no model
-            categorise.categorise(missing, s["profile"].get("name", ""), use_slm=False)
+        if missing:          # read while the model was off: sort them now (and keep the result), or rules only
+            self.prepare(data)
+            known = self.ctx.store.load().get("categories", {})
+            still = []
+            for t in missing:
+                if t["_id"] in known:
+                    t["category"], t["category_by"], flag = known[t["_id"]]
+                    if flag:
+                        t["flag"] = flag
+                else:
+                    still.append(t)
+            if still:
+                categorise.categorise(still, s["profile"].get("name", ""), use_slm=False)
         s["transactions"] = txns
         s["duplicates_ignored"] = dropped
         return s

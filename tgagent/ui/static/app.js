@@ -423,6 +423,10 @@ function provenanceView(p) {
 function answerView(r) {
   const route = r.route;
   const who = `${r.agent_name} agent · topic ${route.intent}`;
+  if (r.status === "no_data") {
+    return h("div", { class: "answer local" }, h("div", { class: "tag", text: `Routed to the ${r.agent_name} agent` }),
+      h("div", { text: r.answer }), h("button", { class: "secondary", onclick: () => go("sources") }, "Go to sources"));
+  }
   if (r.status === "answered" || r.status === "withheld") {
     return h("div", { class: "answer local" },
       h("div", { class: "tag", text: `Answered on this computer by the ${who} · ${r.seconds} s` }),
