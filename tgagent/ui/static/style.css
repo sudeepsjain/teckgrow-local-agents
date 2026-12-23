@@ -102,6 +102,7 @@ table.snap tr.excluded td { color: var(--muted); text-decoration: line-through; 
 table.snap tr.excluded td.fix { text-decoration: none; }
 table.snap td.fix { white-space: nowrap; }
 table.snap td.fix button + button, table.snap td.fix span + button { margin-left: 12px; }
-table.snap .badge { margin-left: 6px; font-size: 11px; }
+table.snap td.fixed { font-weight: 600; background: #fff7e0; }
+table.snap td:first-child { white-space: nowrap; }
 .snap-wrap { max-height: 520px; overflow-y: auto; }
 mark { background: #fff1c2; padding: 0 2px; border-radius: 3px; }

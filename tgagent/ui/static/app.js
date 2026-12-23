@@ -421,8 +421,9 @@ function snapshotSection(agentId, sec) {
     sec.rows.map((r) => {
       const tr = h("tr", { class: (r.excluded ? "excluded" : "") + (r.corrected.length ? " corrected" : "") });
       for (const [key, , kind] of sec.columns) {
-        const td = h("td", { text: cellText(r.cells[key], kind) });
-        if (r.corrected.includes(key)) td.append(h("span", { class: "badge warn", text: "you" }));
+        const fixed = r.corrected.includes(key);
+        const td = h("td", fixed ? { class: "fixed", title: "You corrected this", text: cellText(r.cells[key], kind) + " ✎" }
+                                 : { text: cellText(r.cells[key], kind) });
         tr.append(td);
       }
       const act = h("td", { class: "fix" });
