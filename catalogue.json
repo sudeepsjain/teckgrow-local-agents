@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "name": "TeckGrow agents",
+  "agents": [
+    {
+      "id": "finance-india",
+      "name": "Personal finance (India)",
+      "version": "0.1.0",
+      "description": "Reads your bank statements, broker holdings, mutual fund statement (CAS) and other assets on your machine. Answers questions about net worth, spending, SIPs and goals locally; masks hard questions before they can go to a large model.",
+      "category": "Finance",
+      "author": "TeckGrow",
+      "min_core": "0.1.0",
+      "reads": [
+        {
+          "label": "Bank statements",
+          "files": "CSV",
+          "help": "Download the CSV statement from your bank's website. This version reads the two sample bank layouts; more banks are planned."
+        },
+        {
+          "label": "Broker holdings",
+          "files": "CSV",
+          "help": "Your broker's holdings export (Kite-style columns)."
+        },
+        {
+          "label": "Mutual fund statement (CAS)",
+          "files": "PDF",
+          "help": "The consolidated account statement from CAMS or KFintech. It's password-protected, usually with your PAN; you enter the password when reading files and it isn't stored."
+        },
+        {
+          "label": "Other assets and goals",
+          "files": "manual_assets.csv, profile.json",
+          "help": "EPF, NPS, loans and your goals, entered by hand."
+        }
+      ],
+      "permissions": {
+        "files": "Only its own inbox folder",
+        "network": "None",
+        "large_model": "Masked summaries, only when you approve each request"
+      },
+      "ingest_options": [
+        {
+          "id": "cas_password",
+          "label": "CAS PDF password (usually your PAN)",
+          "secret": true
+        }
+      ],
+      "sample_note": "The sample is a made-up household. Its CAS password is the made-up PAN ABCPN1234K.",
+      "examples": [
+        "What is my net worth?",
+        "Did all my SIPs go through in November?",
+        "How many months of expenses does my emergency money cover?",
+        "Can I meet my home down payment goal without selling more than half my Infosys shares?"
+      ],
+      "source": {
+        "type": "folder",
+        "path": "agents/finance-india"
+      }
+    },
+    {
+      "id": "movie-notes",
+      "name": "Movie notes",
+      "version": "0.1.0",
+      "description": "Reads your film diary and watchlist. Answers what you rated, what you watched and with whom on your machine; recommendation questions can go to a large model with the people's names masked.",
+      "category": "Example",
+      "author": "TeckGrow",
+      "min_core": "0.1.0",
+      "reads": [
+        {
+          "label": "Film diary",
+          "files": "CSV",
+          "help": "Columns: title, year, genres (separated by |), rating (1-5), watched_on (YYYY-MM-DD), watched_with (separated by ;), notes."
+        },
+        {
+          "label": "Watchlist",
+          "files": "CSV",
+          "help": "Columns: title, year, genres, added_on, suggested_by."
+        }
+      ],
+      "permissions": {
+        "files": "Only its own inbox folder",
+        "network": "None",
+        "large_model": "Masked taste summary, only when you approve each request"
+      },
+      "ingest_options": [],
+      "sample_note": "The sample diary and the people in it are made up.",
+      "examples": [
+        "What did I rate Dune: Part Two?",
+        "Which films did I rate 5 stars?",
+        "How many films did I watch in March?",
+        "What should I watch tonight from my watchlist?"
+      ],
+      "source": {
+        "type": "folder",
+        "path": "agents/movie-notes"
+      }
+    }
+  ]
+}

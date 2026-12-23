@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TeckGrow Local Agents</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark">T</span> TeckGrow Local Agents <span id="ver" class="ver"></span></div>
+  <div id="status" class="status"></div>
+</header>
+
+<nav class="steps" id="steps">
+  <button data-step="machine"><b>1</b> Your machine</button>
+  <button data-step="install"><b>2</b> Install the model</button>
+  <button data-step="test"><b>3</b> Self-test</button>
+  <button data-step="agents"><b>4</b> Agents</button>
+  <button data-step="ask"><b>5</b> Ask</button>
+</nav>
+
+<main>
+  <section id="machine" class="panel">
+    <h1>Check this machine</h1>
+    <p class="lead">The tool looks at your processor, graphics, NPU and memory, then picks which small model to run and on which processor. Nothing leaves this computer.</p>
+    <button class="primary" id="btn-check">Check this machine</button>
+    <div id="hw"></div>
+    <div id="plan"></div>
+  </section>
+
+  <section id="install" class="panel" hidden>
+    <h1>Install the model</h1>
+    <p class="lead">Downloads the runtime and the model, checks each file against its published checksum, and starts the model on this computer only.</p>
+    <div id="install-body"></div>
+  </section>
+
+  <section id="test" class="panel" hidden>
+    <h1>Self-test</h1>
+    <p class="lead">The same model can behave differently on a different processor, so the tool tests the exact setup it will use, with made-up data, before you trust it.</p>
+    <button class="primary" id="btn-test">Run the self-test</button>
+    <div id="test-body"></div>
+  </section>
+
+  <section id="agents" class="panel" hidden>
+    <h1>Agents</h1>
+    <p class="lead">An agent knows one kind of data: bank statements, a film diary, a reading list. It reads files you put in its own folder. Before you install one, check what it reads and what it is allowed to do.</p>
+    <div id="agents-body"></div>
+  </section>
+
+  <section id="ask" class="panel" hidden>
+    <h1>Ask</h1>
+    <div id="ask-body"></div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span id="home"></span>
+  <span>Runs on this computer. Answers are information, not advice.</span>
+</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+{
+  "id": "finance-india",
+  "name": "Personal finance (India)",
+  "version": "0.1.0",
+  "description": "Reads your bank statements, broker holdings, mutual fund statement (CAS) and other assets on your machine. Answers questions about net worth, spending, SIPs and goals locally; masks hard questions before they can go to a large model.",
+  "category": "Finance",
+  "author": "TeckGrow",
+  "min_core": "0.1.0",
+  "entry": "agent.py",
+  "requires": ["pypdf>=5"],
+  "reads": [
+    {"label": "Bank statements", "files": "CSV", "help": "Download the CSV statement from your bank's website. This version reads the two sample bank layouts; more banks are planned."},
+    {"label": "Broker holdings", "files": "CSV", "help": "Your broker's holdings export (Kite-style columns)."},
+    {"label": "Mutual fund statement (CAS)", "files": "PDF", "help": "The consolidated account statement from CAMS or KFintech. It's password-protected, usually with your PAN; you enter the password when reading files and it isn't stored."},
+    {"label": "Other assets and goals", "files": "manual_assets.csv, profile.json", "help": "EPF, NPS, loans and your goals, entered by hand."}
+  ],
+  "ingest_options": [
+    {"id": "cas_password", "label": "CAS PDF password (usually your PAN)", "secret": true}
+  ],
+  "permissions": {
+    "files": "Only its own inbox folder",
+    "network": "None",
+    "large_model": "Masked summaries, only when you approve each request"
+  },
+  "sample_note": "The sample is a made-up household. Its CAS password is the made-up PAN ABCPN1234K.",
+  "examples": [
+    "What is my net worth?",
+    "Did all my SIPs go through in November?",
+    "How many months of expenses does my emergency money cover?",
+    "Can I meet my home down payment goal without selling more than half my Infosys shares?"
+  ]
+}

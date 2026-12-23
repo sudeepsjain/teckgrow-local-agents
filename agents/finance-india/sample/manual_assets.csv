@@ -1,0 +1,4 @@
+kind,name,asset_class,value,as_of,note
+asset,EPF,debt,1200000,2026-11-30,From EPF passbook
+asset,NPS Tier I,mixed,600000,2026-11-30,Statement; about 50% equity
+liability,Car loan,loan,620000,2026-11-30,Outstanding principal
