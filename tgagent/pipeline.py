@@ -3,6 +3,8 @@
     route = router.classify(question, agents)   # on the device: which agent, which topic, routine or hard
     data = records.load(agent.needs)            # only the record types that agent declared, from live consents
     facts = agent.facts(route.intent)           # plain code does the maths; provenance is added to the facts
+    if route is a request to act:               # sources are read-only: say so plainly
+        return "That is outside the authority you gave me..."
     if route is routine:
         draft = slm.explain(facts)              # every number checked against the facts
     else:
@@ -10,6 +12,8 @@
         if leak_check(masked) finds anything:   # stop: nothing is sent
             ...
         save the exact payload, show it, and send only when the person approves
+    send(): names restored on the device, and every number in the large model's answer checked against
+    the masked facts it was given (or simple arithmetic on them); numbers that can't be checked are marked.
 """
 from __future__ import annotations
 
@@ -18,7 +22,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import connections, llm, masking, packages, records, router, slm
+from . import authority, connections, corrections, llm, masking, packages, records, router, slm, snapshot
 
 EXPLAIN_SYSTEM = (
     "You explain a person's own data to them in plain English. Use only the facts given. Copy every number "
@@ -94,9 +98,41 @@ def agent_data(agent) -> tuple[dict, dict]:
     """The records the agent declared (and nothing else), its derived view, and their provenance."""
     conns = connections.live()
     raw = records.load(agent.needs, conns)
-    prov = records.provenance(raw, agent.needs, [c for c in conns if c["connector"] in _providers(agent.needs)],
+    providers = _providers(agent.needs)
+    prov = records.provenance(raw, agent.needs, [c for c in conns if c["connector"] in providers],
                               stale_days=agent.stale_days)
+    prov["expired"] = [authority.expired_consent(c["label"], c["consent"]["expires"])
+                       for c in connections.all_connections()
+                       if c["connector"] in providers and not connections.consent_live(c)]
     return agent.view(raw), prov
+
+
+def raw_records(agent) -> dict:
+    """The agent's records as the sources gave them, before your corrections (for the snapshot fingerprint)."""
+    return records.load(agent.needs, connections.live(), corrected=False)
+
+
+def snapshot_view(agent_id: str) -> dict:
+    """What an agent sees, for you to check, correct and confirm."""
+    agent = packages.load_agent(agent_id)
+    conns = connections.live()
+    rows = agent.view(records.load(agent.needs, conns, include_excluded=True))
+    totals = agent.view(records.load(agent.needs, conns))
+    snap = agent.snapshot(rows, totals)
+    sections = []
+    for sec in snap.get("sections", []):
+        cols = [c[0] for c in sec["columns"]]
+        sections.append({**sec, "editable": agent.correctable.get(sec["type"], {}), "rows": [
+            {"id": r["_id"], "cells": {k: r.get(k) for k in cols}, "source": r.get("_source", ""),
+             "corrected": r.get("_corrected", []), "excluded": bool(r.get("_excluded"))}
+            for r in sec["rows"] if isinstance(r, dict) and "_id" in r]})
+    return {"agent": agent_id, "agent_name": agent.name, "summary": snap.get("summary", []), "sections": sections,
+            "status": snapshot.status(agent_id, raw_records(agent))}
+
+
+def confirm_snapshot(agent_id: str) -> dict:
+    agent = packages.load_agent(agent_id)
+    return snapshot.confirm(agent_id, raw_records(agent))
 
 
 def _providers(types: list[str]) -> set[str]:
@@ -113,6 +149,7 @@ def provenance_lines(prov: dict) -> list[str]:
     """Warnings the explanation must mention. Which sources were used is shown next to every answer
     by the interface, not left to the small model, which tends to credit the wrong source."""
     lines = [f"warning_old_data: {s}" for s in prov["stale"]]
+    lines += [f"warning_consent_ended: {e}" for e in prov.get("expired", [])]
     lines += [f"warning_missing: no {t} from any source" for t in prov["missing"]]
     lines += [f"warning_broken_source: {b} failed at its last refresh" for b in prov["broken"]]
     return lines
@@ -131,6 +168,9 @@ def answer(question: str, agent_id: str | None = None, use_rules: bool = True) -
     agent = next(a for a in agents if a.ctx.agent_id == route.agent)
     out: dict = {"question": question, "route": route.to_dict(), "agent": agent.ctx.agent_id,
                  "agent_name": agent.name}
+    if route.kind == "action":
+        out.update(status="refused", answer=authority.refuse_action(), seconds=round(time.perf_counter() - t0, 1))
+        return out
     if agent.ctx.agent_id not in {a.ctx.agent_id for a in ready_agents()}:
         kinds = ", ".join(t for t in agent.needs if t not in ("identifiers", "profile"))
         out.update(status="no_data", seconds=round(time.perf_counter() - t0, 1),
@@ -139,6 +179,8 @@ def answer(question: str, agent_id: str | None = None, use_rules: bool = True) -
         return out
     data, prov = agent_data(agent)
     out["provenance"] = prov
+    snap = snapshot.status(agent.ctx.agent_id, raw_records(agent))
+    out["snapshot"] = snap
 
     if route.kind == "routine":
         facts = agent.facts(route.intent, question, data)
@@ -166,6 +208,8 @@ def answer(question: str, agent_id: str | None = None, use_rules: bool = True) -
         ctx += "\nData dates: " + dates + "."
     if prov["missing"]:
         ctx += "\nNot available: " + ", ".join(prov["missing"]) + "."
+    ctx += ("\nData status: checked and confirmed by PERSON_1." if snap["state"] == "confirmed" else
+            "\nData status: not yet confirmed by PERSON_1; say if a conclusion depends on figures that may be wrong.")
     problems = masking.leak_check(ctx + "\n" + masked_q, vault, agent.leak_extra)
     out.update(masked_question=masked_q, masked_context=ctx, leak_problems=problems)
     if problems:
@@ -175,7 +219,7 @@ def answer(question: str, agent_id: str | None = None, use_rules: bool = True) -
         payload = llm.build(agent, ctx, masked_q)
         f = llm.save_outbox(agent, payload)
         pid = uuid.uuid4().hex[:12]
-        PENDING[pid] = {"vault": vault, "file": f, "agent": agent.ctx.agent_id}
+        PENDING[pid] = {"vault": vault, "file": f, "agent": agent.ctx.agent_id, "given": ctx + "\n" + masked_q}
         out.update(status="ready_to_send", pending_id=pid, outbox=str(f), payload=payload,
                    answer="This question needs the large model. Nothing has been sent. Review exactly what "
                           "would be sent below.")
@@ -192,6 +236,85 @@ def send(pending_id: str) -> dict:
     if res.get("error"):
         return {"status": "error", "answer": res["error"]}
     PENDING.pop(pending_id, None)
+    checks = check_numbers(res["text"], item["given"])
+    unchecked = [c["text"] for c in checks if c["status"] == "unchecked"]
+    n_ok = len(checks) - len(unchecked)
+    note = (f"Names were restored on this device. Number check: {n_ok} of {len(checks)} numbers in the answer "
+            "match your data or simple arithmetic on it.")
+    if unchecked:
+        note += (" These couldn't be checked, so treat them as the large model's own estimates: "
+                 + ", ".join(unchecked) + ".")
     return {"status": "answered_by_large_model", "answer": masking.unmask(res["text"], item["vault"]),
-            "note": "Names were restored on this device. The large model worked on masked figures; check its "
-                    "arithmetic against your own numbers."}
+            "number_check": checks, "unchecked": unchecked, "note": note}
+
+
+# ---- checking the large model's numbers ---------------------------------------------------------
+UNIT_NUM_RE = re.compile(r"(?<![\w.])(-?\d[\d,]*(?:\.\d+)?)(\s?%|\s?MI\b|\s(?:months?|years?)\b)?")
+
+
+def _numbers(text: str) -> list[tuple[str, float, str, int]]:
+    """(text as written, value, unit, decimals) for every number in a masked text."""
+    out = []
+    for m in UNIT_NUM_RE.finditer(text):
+        raw, unit = m.group(1), (m.group(2) or "").strip()
+        if not re.fullmatch(r"-?\d{1,3}(,\d{2,3})*(\.\d+)?|-?\d+(\.\d+)?", raw):
+            continue
+        v = float(raw.replace(",", ""))
+        unit = {"month": "months", "year": "years"}.get(unit, unit)
+        out.append((m.group(0).strip(), v, unit, len(raw.split(".")[1]) if "." in raw else 0))
+    return out
+
+
+def _candidates(by_unit: dict[str, list[float]], unit: str, decimals: int) -> list[tuple[float, str]]:
+    """Values one step of arithmetic away from the given numbers, in the answer's unit, then the same
+    scaled by a small factor (half, a quarter, per month of a year)."""
+    def fmt(x):
+        return f"{x:g}"
+    out = []
+    same = by_unit.get(unit, [])
+    for i, a in enumerate(same):
+        for b in same[i:]:
+            out += [(a + b, f"{fmt(a)} + {fmt(b)}"), (abs(a - b), f"{fmt(max(a, b))} − {fmt(min(a, b))}")]
+    shares = []
+    if unit == "MI":
+        shares = [(a * p / 100, f"{fmt(a)} MI × {fmt(p)}%") for a in by_unit.get("MI", []) for p in by_unit.get("%", [])]
+        out += shares
+        out += [(a / m, f"{fmt(a)} MI ÷ {fmt(m)} months") for a in by_unit.get("MI", [])
+                for m in by_unit.get("months", []) if m]
+    if unit in ("%", "") and decimals:                          # ratios are dense: only with a decimal shown
+        mi = by_unit.get("MI", [])
+        out += [((100 * a / b) if unit == "%" else a / b, f"{fmt(a)} ÷ {fmt(b)}" + (" × 100" if unit == "%" else ""))
+                for a in mi for b in mi if b and a != b]
+    if unit == "months" and decimals:
+        out += [(a / b, f"{fmt(a)} MI ÷ {fmt(b)} MI a month") for a in by_unit.get("MI", [])
+                for b in by_unit.get("MI", []) if b and a != b]
+    base = [(v, f"{fmt(v)}") for v in same] + shares            # scale only given numbers and shares of them
+    for v, h in base:                                         # half of it, or per month / per year
+        out += [(v / 2, f"({h}) ÷ 2"), (v / 12, f"({h}) ÷ 12"), (v * 12, f"({h}) × 12")]
+    return out
+
+
+def check_numbers(answer: str, given: str) -> list[dict]:
+    """Every number in the large model's (masked) answer, checked against the masked facts and question it
+    was given: one of those numbers, or a short piece of arithmetic on them in matching units.
+    Years, list numbers and small counts are skipped. Anything else is marked unchecked."""
+    by_unit: dict[str, list[float]] = {}
+    for _, v, u, _ in _numbers(given):
+        by_unit.setdefault(u, []).append(v)
+    out = []
+    for text, v, unit, dec in _numbers(answer):
+        if not unit and (re.fullmatch(r"(19|20)\d\d", text) or (v.is_integer() and 0 <= v <= 12)):
+            continue
+        tol = 0.5 * 10 ** -dec + 1e-9
+
+        def close(c: float) -> bool:
+            return abs(v - c) <= max(tol, 0.002 * abs(c))
+
+        plain = by_unit.get("", [])
+        if any(close(g) for g in by_unit.get(unit, []) + plain) or (
+                not unit and any(close(g) for vals in by_unit.values() for g in vals)):
+            out.append({"text": text, "status": "given", "how": "in your data"})
+            continue
+        how = next((h for c, h in _candidates(by_unit, unit, dec) if close(c)), None)
+        out.append({"text": text, "status": "computed" if how else "unchecked", "how": how or "not in your data"})
+    return out

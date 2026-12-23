@@ -56,8 +56,9 @@ def counts(conn_id: str) -> dict[str, int]:
     return {k: len(v) for k, v in store.read(_file(conn_id))["records"].items()}
 
 
-def load(types: list[str], conns: list[dict]) -> dict[str, list]:
-    """Records of the given types from the given (live) connections. Nothing else is returned."""
+def load(types: list[str], conns: list[dict], corrected: bool = True, include_excluded: bool = False) -> dict[str, list]:
+    """Records of the given types from the given (live) connections, with your corrections applied.
+    Nothing else is returned."""
     out: dict[str, list] = {t: [] for t in types}
     for c in conns:
         if not exists(c["id"]):
@@ -65,6 +66,9 @@ def load(types: list[str], conns: list[dict]) -> dict[str, list]:
         recs = store.read(_file(c["id"]))["records"]
         for t in types:
             out[t].extend(recs.get(t, []))
+    if corrected:
+        from . import corrections
+        out = corrections.apply(out, include_excluded=include_excluded)
     return out
 
 

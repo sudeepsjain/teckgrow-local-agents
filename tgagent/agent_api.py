@@ -54,6 +54,7 @@ class BaseAgent:
     examples: list[str] = []                  # sample questions for the UI
     routing_tests: list[tuple[str, str]] = [] # (question, "routine" | "hard") for the self-test
     stale_days: int | None = 60               # warn when a source's newest record is older; None: never
+    correctable: dict[str, dict] = {}         # record type -> {field: "number" | [allowed values]} you may correct
 
     def __init__(self, ctx: Context):
         self.ctx = ctx
@@ -91,6 +92,21 @@ class BaseAgent:
         """Agent-specific checks on this machine, given the package's made-up sample records.
         Return {"checks": [...], "passed": bool}."""
         return {"checks": [], "passed": True}
+
+    def snapshot(self, rows: dict, totals: dict) -> dict:
+        """What this agent sees, for you to check, correct and confirm. `rows` is the view including records
+        you left out (marked `_excluded`); `totals` is the view without them. Return
+        {"summary": [[label, text]], "sections": [{"title", "type", "columns": [[key, label]], "rows": [record]}]}.
+        The default lists every record of each type the agent reads."""
+        sections = []
+        for t in self.needs:
+            recs = [r for r in rows.get(t, []) if isinstance(r, dict)]
+            if not recs or t == "identifiers":
+                continue
+            keys = [k for k in recs[0] if not k.startswith("_") and k not in ("source",)][:6]
+            sections.append({"title": t.replace("_", " ").capitalize(), "type": t,
+                             "columns": [[k, k.replace("_", " ").capitalize()] for k in keys], "rows": recs})
+        return {"summary": [], "sections": sections}
 
     def escalate_rx(self) -> re.Pattern | None:
         return re.compile(self.escalate, re.IGNORECASE) if self.escalate else None

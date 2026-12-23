@@ -19,7 +19,8 @@
   <button data-step="test"><b>3</b> Self-test</button>
   <button data-step="packages"><b>4</b> Packages</button>
   <button data-step="sources"><b>5</b> Sources</button>
-  <button data-step="ask"><b>6</b> Ask</button>
+  <button data-step="check"><b>6</b> Check</button>
+  <button data-step="ask"><b>7</b> Ask</button>
 </nav>
 
 <main>
@@ -54,6 +55,12 @@
     <h1>Sources</h1>
     <p class="lead">A source is one place a connector reads from: a folder you choose, or an MCP server. Each one works like an Account Aggregator consent: what it can see, what it can do, until when, and you can revoke it at any time.</p>
     <div id="sources-body"></div>
+  </section>
+
+  <section id="check" class="panel" hidden>
+    <h1>Check your data</h1>
+    <p class="lead">Before you rely on the answers, look at what each agent sees. Correct anything that's wrong, leave out anything that isn't yours, then confirm it matches reality. Your corrections are kept separately: the sources and your files aren't changed, and every correction can be undone.</p>
+    <div id="check-body"></div>
   </section>
 
   <section id="ask" class="panel" hidden>

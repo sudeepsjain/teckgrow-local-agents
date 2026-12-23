@@ -32,8 +32,9 @@ class Agent(FinanceAgent):
         "sip_check": "whether SIP instalments went through",
         "goal": "progress towards a saved goal",
     }
-    routing_hints = ["Questions about goals or targets use cashflow.goal. Questions about net worth, holdings or "
-                     "allocation belong to the portfolio agent, if it is listed."]
+    routing_hints = ["Questions about goals or targets use cashflow.goal. Questions about net worth, holdings, "
+                     "allocation or current bank balances belong to the portfolio agent (portfolio.balances), if it "
+                     "is listed."]
     escalate = (r"\b(can i (afford|meet|retire|buy)|afford|tax|prepay|invest (in|more)|lend|borrow|"
                 r"saving enough|enough for)\b")
     llm_instructions = (
@@ -79,7 +80,9 @@ class Agent(FinanceAgent):
         missing = []
         for t in s["transactions"]:
             t = dict(t)
-            if t["_id"] in known:
+            if "category" in t.get("_corrected", ()):          # you sorted this one yourself
+                t["category_by"] = "you"
+            elif t["_id"] in known:
                 t["category"], t["category_by"], flag = known[t["_id"]]
                 if flag:
                     t["flag"] = flag
@@ -102,6 +105,32 @@ class Agent(FinanceAgent):
         s["transactions"] = txns
         s["duplicates_ignored"] = dropped
         return s
+
+    correctable = {"transactions": {"category": categorise.CATEGORIES}}
+
+    def snapshot(self, rows: dict, totals: dict) -> dict:
+        cf = calc.cash_flow(totals)["average"]
+        ef = calc.emergency_fund(totals)
+        who = {"rule": "fixed rules", "slm": "the small model", "slm-missed": "not sorted", "none": "not sorted",
+               "quarantined": "held back", "you": "you"}
+        phrase = {"fixed rules": "by fixed rules", "the small model": "by the small model", "you": "by you",
+                  "not sorted": "not sorted", "held back": "held back (addressed to an AI)"}
+        by = {}
+        for t in totals["transactions"]:
+            w = who.get(t["category_by"], t["category_by"])
+            by[w] = by.get(w, 0) + 1
+        summary = [["Monthly income", lakh(cf["income"])], ["Monthly spending", lakh(cf["spending"])],
+                   ["Emergency money", f"{ef['months_covered']} months of essential spending"],
+                   ["Transactions", ", ".join(f"{n} {phrase.get(k, k)}" for k, n in sorted(by.items(), key=lambda x: -x[1]))]]
+        txns = sorted(rows["transactions"], key=lambda t: (t["date"], t.get("narration", "")), reverse=True)
+        for t in txns:
+            t["sorted_by"] = who.get(t.get("category_by"), t.get("category_by", ""))
+        return {"summary": summary, "sections": [
+            {"title": "Transactions", "type": "transactions", "rows": txns,
+             "note": "Check the ones the small model sorted first. A wrong category changes your spending and "
+                     "emergency-money answers.",
+             "columns": [["date", "Date"], ["narration", "Narration"], ["amount", "Amount", "money"],
+                         ["category", "Category"], ["sorted_by", "Sorted by"]]}]}
 
     # ---- routine answers ---------------------------------------------------------------
     def facts(self, intent: str, question: str, data: dict) -> dict:

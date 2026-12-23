@@ -52,10 +52,22 @@ To remove it: `tgagent stop`, then delete `%LOCALAPPDATA%\TeckGrowAgents` and th
   those types, and only from sources whose consent is live. So a new connector feeds the agents you
   already have: add Zerodha's MCP server, and the Portfolio agent sees those holdings with no change.
 - The **orchestrator** is the small model on your PC. It routes each question to the right agent
-  and topic, and decides whether the question is routine (answered locally) or hard (masked, then
-  shown to you before it can go to a large model).
+  and topic, and decides whether the question is routine (answered locally), hard (masked, then
+  shown to you before it can go to a large model), or a request to act. Requests to act ("Sell 100
+  Infosys", "Transfer ₹5,000") get a plain refusal: *That is outside the authority you gave me.*
+  Your sources are read-only, so there is nothing that could act. Rules catch these requests even
+  if the small model misses them, and questions about acting ("Should I sell…?") are still answered.
+- **Your data, checked by you.** Before relying on the answers, you can look at exactly what each
+  agent sees, fix what's wrong (a mis-sorted transaction, a holding's value or class), leave out a
+  record that isn't yours, and confirm that the data matches reality. Corrections are kept apart
+  from the sources and can each be undone. If the data changes after you confirm, every answer
+  says so until you look again.
 - Every answer says which sources it used and how old they are, and warns when one is old,
-  missing or broken.
+  missing, broken, or its consent has ended.
+- **The large model's numbers are checked.** Each number in its answer is compared with the
+  masked figures it was sent: it is either one of them, or a simple sum, difference, share or
+  monthly amount worked out from them. Anything else is highlighted as the large model's own
+  figure, so you know which numbers to question.
 - An **activity log** records each consent, refresh, MCP tool call, routing decision and
   sent request. It records counts, never the data.
 
@@ -64,7 +76,7 @@ models only see records that were already fetched.
 
 ## The setup flow
 
-The setup page (`tgagent ui`) walks through six steps. Each one is also a command.
+The setup page (`tgagent ui`) walks through seven steps. Each one is also a command.
 
 | Step | What happens | Command |
 |---|---|---|
@@ -73,7 +85,8 @@ The setup page (`tgagent ui`) walks through six steps. Each one is also a comman
 | 3. Self-test | Tests this exact setup with made-up data: strict JSON output, finding names, speed, each agent's own checks, and the orchestrator routing across all agents. | `tgagent selftest` |
 | 4. Packages | Shows each package's agents (what they read) and connectors (what they bring in, and whether they use the internet). Install, or try it with sample data. | `tgagent packages install finance-india`, `tgagent packages sample finance-india` |
 | 5. Sources | Add a source: choose a folder (or an MCP server), read the consent, choose how long it lasts. Then read it. Renew, revoke, see the activity log. | `tgagent sources add bank-statements --path D:\Statements`, `tgagent sources refresh <id>`, `tgagent sources revoke <id>`, `tgagent audit` |
-| 6. Ask | The orchestrator picks the agent. Routine questions are answered on the machine. Hard ones show the exact masked request; you choose whether to send it. | `tgagent ask "What is my net worth?"` |
+| 6. Check your data | Choose an agent and see what it sees. Fix a value, leave out a record, undo either, and confirm the data matches reality. | `tgagent data cashflow`, `tgagent correct cashflow 4701e17d --set category=dining`, `tgagent correct portfolio 9c0f --exclude`, `tgagent data cashflow --confirm` |
+| 7. Ask | The orchestrator picks the agent. Routine questions are answered on the machine. Hard ones show the exact masked request; you choose whether to send it. | `tgagent ask "What is my net worth?"` |
 
 ## Packages
 
@@ -168,10 +181,13 @@ Optional hooks:
   transactions with the small model once, not on every question.
 - `view(data)` shapes the records before `facts`.
 - `selftest(sample)` adds your own checks to the self-test.
+- `correctable = {"books": {"rating": "number", "shelf": ["read", "reading"]}}` lists the fields a
+  person may correct, and `snapshot(rows, totals)` lays out what they check and confirm.
 
 The core handles the rest:
-- consent, records, provenance and the activity log;
-- routing, and explaining facts with every number checked;
+- consent, records, corrections, confirmation, provenance and the activity log;
+- routing, refusing requests to act, explaining facts with every number checked, and checking
+  the large model's numbers;
 - masking, the leak check and the injection guard;
 - the encrypted store and the large-model call.
 
@@ -188,7 +204,10 @@ script zips each package and pins its SHA-256 for publishing.
 - Folder sources read only the folder you chose (not its subfolders) and only the file pattern
   you consented to. MCP sources reach only their declared host, and only the read-only tools and
   argument values the package lists.
-- An expired or revoked consent hides that source from every agent at once.
+- An expired or revoked consent hides that source from every agent at once. Reading a source
+  whose consent has ended is refused, and answers say which consent ended.
+- A connector call outside its allow-list, a request to buy, sell or move money, and a source
+  past its consent all get the same plain answer: *That is outside the authority you gave me.*
 - Text in files that is addressed to an AI ("ignore previous instructions…") is removed before
   any model sees it, and you're told.
 - Before anything could leave, known names, account numbers, PAN, phone numbers, emails and UPI IDs
@@ -202,6 +221,10 @@ script zips each package and pins its SHA-256 for publishing.
 - **Package code isn't sandboxed.** The core enforces what an agent receives and which MCP calls
   a connector can make. But a package's own Python could still read other files or use the
   network. Install packages only from a catalogue you trust.
+- The number check follows one step of arithmetic (a sum, a difference, a share, a monthly
+  amount, a half). A figure that needs several steps is highlighted as unchecked even when it's
+  right, so the check errs towards caution.
+- Each agent lets you correct only the fields its author listed as correctable.
 - The Kite connector is tested against a fake server only. Zerodha's own page for its MCP server
   is the reference for what it offers.
 - Email connectors (for example, CAS statements arriving in Gmail) are planned.
@@ -218,7 +241,7 @@ script zips each package and pins its SHA-256 for publishing.
 python -m venv .venv; .venv\Scripts\pip install -e ".[dev,finance,cloud]" playwright
 .venv\Scripts\pytest                          # offline tests, no model needed
 $env:TGAGENT_HOME = "$PWD\.home"; .venv\Scripts\tgagent ui
-python scripts\routing_check.py               # 24 labelled questions across all agents (needs a running model)
+python scripts\routing_check.py               # 29 labelled questions across all agents, incl. requests to act (needs a running model)
 ```
 
 ## Licence

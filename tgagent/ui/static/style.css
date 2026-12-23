@@ -96,3 +96,12 @@ label.switch, .choice label { color: var(--ink); margin: 0; }
 .scroll { overflow-x: auto; }
 .activity td:first-child { white-space: nowrap; }
 footer span { overflow-wrap: anywhere; min-width: 0; }
+table.snap { font-size: 14px; }
+table.snap td { vertical-align: top; }
+table.snap tr.excluded td { color: var(--muted); text-decoration: line-through; }
+table.snap tr.excluded td.fix { text-decoration: none; }
+table.snap td.fix { white-space: nowrap; }
+table.snap td.fix button + button, table.snap td.fix span + button { margin-left: 12px; }
+table.snap .badge { margin-left: 6px; font-size: 11px; }
+.snap-wrap { max-height: 520px; overflow-y: auto; }
+mark { background: #fff1c2; padding: 0 2px; border-radius: 3px; }

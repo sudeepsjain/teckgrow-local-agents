@@ -247,7 +247,7 @@ def test_allow_list_blocks_tools_modes_and_arguments():
     mcp_link.check_call(allow, "portfolio", {"mode": "holdings", "from": 100})
     for tool, args in [("orders", {"mode": "place"}), ("portfolio", {"mode": "profile"}),
                        ("portfolio", {"mode": "holdings", "exchange": "NSE"})]:
-        with pytest.raises(mcp_link.NotAllowed):
+        with pytest.raises(mcp_link.NotAllowed, match="outside the authority you gave me"):
             mcp_link.check_call(allow, tool, args)
 
 
@@ -311,3 +311,107 @@ def test_ui_requires_token_and_local_host(home):
     assert req("GET", "/api/state", {"Cookie": tok, "Host": "evil.example"})[0] == 403   # DNS rebinding
     assert req("POST", "/api/stop")[0] == 403
     httpd.shutdown()
+
+
+# ---- the four gaps from the article: numbers rechecked, corrections, confirmation, plain refusal ----
+def test_large_model_numbers_are_checked():
+    from tgagent.pipeline import check_numbers
+    given = ("Net worth 51.6 MI; investments 52.7 MI; loans 3.3 MI.\n- EQ_1: IT services, equity, 22.5%\n"
+             "Goal G_1: 16.2 MI, due in 27 months.\nMy cousin PERSON_5 wants to borrow 1.1 MI.")
+    answer = ("Half of EQ_1 is about 5.9 MI. Set aside 0.6 MI a month. Net of loans you hold 49.4 MI. "
+              "Gold might return 12% a year, and you could have 8.3 MI by 2030.")
+    got = {c["text"]: c["status"] for c in check_numbers(answer, given)}
+    assert got == {"5.9 MI": "computed", "0.6 MI": "computed", "49.4 MI": "computed", "12%": "unchecked",
+                   "8.3 MI": "unchecked"}
+
+
+def test_send_marks_unchecked_numbers(home, monkeypatch, tmp_path):
+    from tgagent import llm, masking, pipeline
+    f = tmp_path / "req.json"
+    f.write_text("{}")
+    v = masking.Vault()
+    v.token("PERSON", "Meera Iyer")
+    packages = _install_all()
+    pipeline.PENDING["p1"] = {"vault": v, "file": str(f), "agent": "cashflow",
+                              "given": "Investments 52.7 MI. My cousin PERSON_1 wants to borrow 1.1 MI."}
+    monkeypatch.setattr(llm, "send", lambda agent, file: {"text": "Lending PERSON_1 1.1 MI leaves 51.6 MI; "
+                                                                  "returns of 14% are typical."})
+    r = pipeline.send("p1")
+    assert "Meera Iyer" in r["answer"] and r["unchecked"] == ["14%"]
+    assert "1 of 3" not in r["note"] and "2 of 3 numbers" in r["note"]
+
+
+def test_corrections_apply_everywhere_and_undo(home):
+    from tgagent import corrections, pipeline
+    packages = _install_all()
+    _sample_sources("finance-india")
+    port, cash = packages.load_agent("portfolio"), packages.load_agent("cashflow")
+    data, _ = pipeline.agent_data(port)
+    before = port.facts("net_worth", "", data)["net_worth"]
+    top = max(data["holdings"], key=lambda h: h["value"])
+    corrections.exclude(port, "holdings", top["_id"])
+    after = port.facts("net_worth", "", pipeline.agent_data(port)[0])["net_worth"]
+    assert round(before - after, 2) == round(top["value"], 2)
+    t = pipeline.agent_data(cash)[0]["transactions"][0]
+    corrections.set_field(cash, "transactions", t["_id"], "category", "dining")
+    t2 = next(x for x in pipeline.agent_data(cash)[0]["transactions"] if x["_id"] == t["_id"])
+    assert (t2["category"], t2["category_by"]) == ("dining", "you")
+    with pytest.raises(ValueError):
+        corrections.set_field(cash, "transactions", t["_id"], "amount", 1)     # not a correctable field
+    with pytest.raises(ValueError):
+        corrections.set_field(cash, "transactions", t["_id"], "category", "lottery")
+    corrections.undo(top["_id"])
+    assert port.facts("net_worth", "", pipeline.agent_data(port)[0])["net_worth"] == before
+    # a left-out record still shows in the snapshot, marked, so it can be brought back
+    corrections.exclude(port, "holdings", top["_id"])
+    rows = [r for s in pipeline.snapshot_view("portfolio")["sections"] for r in s["rows"]]
+    assert any(r["id"] == top["_id"] and r["excluded"] for r in rows)
+
+
+def test_every_agent_builds_its_snapshot(home):
+    from tgagent import pipeline
+    _install_all()
+    _sample_sources("finance-india")
+    _sample_sources("movie-notes")
+    for aid in ("portfolio", "cashflow", "movies"):
+        v = pipeline.snapshot_view(aid)
+        assert v["summary"] and v["sections"] and all(sec["rows"] for sec in v["sections"][:1]), aid
+        for sec in v["sections"]:
+            assert all(set(r["cells"]) == {c[0] for c in sec["columns"]} for r in sec["rows"])
+
+
+def test_snapshot_confirmation_tracks_changes(home):
+    from tgagent import corrections, pipeline
+    packages = _install_all()
+    _sample_sources("finance-india")
+    assert pipeline.snapshot_view("portfolio")["status"]["state"] == "unconfirmed"
+    assert pipeline.confirm_snapshot("portfolio")["state"] == "confirmed"
+    port = packages.load_agent("portfolio")
+    acc = pipeline.agent_data(port)[0]["accounts"][0]
+    corrections.set_field(port, "accounts", acc["_id"], "balance", 1000)
+    assert pipeline.snapshot_view("portfolio")["status"]["state"] == "changed"
+
+
+def test_requests_to_act_are_refused(home, monkeypatch):
+    from tgagent import authority, pipeline, slm
+    _install_all()
+    _sample_sources("finance-india")
+    monkeypatch.setattr(slm, "json_call", lambda *a, **k: {"kind": "routine", "topic": "portfolio.holdings",
+                                                           "reason": "x"})
+    for q in ("Sell 100 Infosys shares", "Please place an order for 10 GOLDBEES", "Can you transfer ₹5,000 to Rohan?"):
+        r = pipeline.answer(q)
+        assert r["status"] == "refused" and r["answer"].startswith(authority.PHRASE), q
+    assert not authority.is_action_request("Should I sell my Infosys shares?")
+    assert not authority.is_action_request("Sell or hold Infosys?")
+
+
+def test_expired_consent_is_named_in_the_answer(home):
+    from tgagent import authority, connections, pipeline
+    packages = _install_all()
+    _sample_sources("finance-india")
+    cas = next(c for c in connections.all_connections() if c["connector"] == "cas-pdf")
+    connections._update(cas["id"], consent={**cas["consent"], "expires": "2000-01-01"})
+    _, prov = pipeline.agent_data(packages.load_agent("portfolio"))
+    assert prov["expired"] and prov["expired"][0].startswith(authority.PHRASE)
+    with pytest.raises(connections.ConnectionError_, match="outside the authority"):
+        connections.refresh(cas["id"], {"password": "x"})

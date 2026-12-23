@@ -71,7 +71,8 @@ async function refresh() {
     h("span", {}, h("span", { class: "dot" + (S.large_model.enabled ? " on" : "") }), S.large_model.enabled ? "Large model allowed" : "Large model off"));
   const done = {
     machine: !!S.plan, install: S.runtime_installed && S.model_installed && S.running,
-    test: !!S.selftest, packages: S.agents.length > 0, sources: S.sources.some((c) => c.status.result === "ok"), ask: false };
+    test: !!S.selftest, packages: S.agents.length > 0, sources: S.sources.some((c) => c.status.result === "ok"),
+    check: S.agents.some((a) => a.ready) && S.agents.filter((a) => a.ready).every((a) => a.snapshot && a.snapshot.state === "confirmed"), ask: false };
   for (const b of document.querySelectorAll("#steps button")) {
     b.classList.toggle("active", b.dataset.step === step);
     b.classList.toggle("done", done[b.dataset.step]);
@@ -88,7 +89,7 @@ function go(s) {
 }
 
 function render() {
-  ({ machine: renderMachine, install: renderInstall, test: renderTest, packages: renderPackages, sources: renderSources, ask: renderAsk })[step]();
+  ({ machine: renderMachine, install: renderInstall, test: renderTest, packages: renderPackages, sources: renderSources, check: renderCheck, ask: renderAsk })[step]();
 }
 
 // ---- 1. machine ----------------------------------------------------------------------
@@ -379,7 +380,93 @@ function addSourceForm() {
     } }, "Give consent and add")), out);
 }
 
-// ---- 6. ask --------------------------------------------------------------------------------
+// ---- 6. check --------------------------------------------------------------------------------
+let checkAgent = "";
+const SNAP_CLASS = { confirmed: "why", changed: "warn", unconfirmed: "warn" };
+const money = (v) => typeof v === "number" ? (v < 0 ? "−₹" : "₹") + Math.abs(v).toLocaleString("en-IN", { maximumFractionDigits: 0 }) : v;
+const cellText = (v, kind) => v === null || v === undefined ? "" : Array.isArray(v) ? v.join(", ") :
+  kind === "money" ? money(v) : typeof v === "number" ? v.toLocaleString("en-IN", { maximumFractionDigits: 3 }) : String(v);
+
+async function renderCheck() {
+  const box = fill("check-body");
+  const ready = S.agents.filter((a) => a.ready);
+  if (!ready.length) { box.append(h("p", { text: "Add a source and read it first." }), h("button", { class: "primary", onclick: () => go("sources") }, "Go to sources")); return; }
+  if (!ready.some((a) => a.id === checkAgent)) checkAgent = ready[0].id;
+  box.append(h("div", { class: "row" }, h("label", { for: "check-pick", text: "Agent" }),
+    h("select", { id: "check-pick", onchange: (e) => { checkAgent = e.target.value; renderCheck(); } },
+      ready.map((a) => h("option", { value: a.id, selected: a.id === checkAgent ? true : null,
+        text: a.name + (a.snapshot && a.snapshot.state === "confirmed" ? " (confirmed)" : "") })))));
+  const body = h("div", { text: "Loading…" });
+  box.append(body);
+  let snap;
+  try { snap = await api("/api/snapshot", { id: checkAgent }); } catch (e) { body.replaceChildren(); return error(body, e); }
+  const out = h("div");
+  body.replaceChildren(
+    h("div", { class: SNAP_CLASS[snap.status.state] || "warn", text: snap.status.text }),
+    snap.summary.length ? h("div", { class: "grid" }, snap.summary.map(([k, v]) => tile(k, v, ""))) : null,
+    ...snap.sections.map((sec) => snapshotSection(snap.agent, sec)),
+    h("div", { class: "row" }, h("button", { class: "primary", onclick: async () => {
+      try { const st = await api("/api/snapshot/confirm", { id: snap.agent }); await refresh(); out.replaceChildren(h("div", { class: "why", text: st.text })); }
+      catch (e) { error(out, e); }
+    } }, snap.status.state === "confirmed" ? "Confirm again" : "This matches reality: confirm"),
+      h("span", { class: "msg", text: "Confirming records exactly this data. New or changed data will ask you to look again." })),
+    out);
+}
+
+function snapshotSection(agentId, sec) {
+  const ed = sec.editable || {};
+  const fields = Object.keys(ed);
+  const table = h("table", { class: "snap" },
+    h("tr", {}, sec.columns.map((c) => h("th", { text: c[1] })), h("th", { text: "" })),
+    sec.rows.map((r) => {
+      const tr = h("tr", { class: (r.excluded ? "excluded" : "") + (r.corrected.length ? " corrected" : "") });
+      for (const [key, , kind] of sec.columns) {
+        const td = h("td", { text: cellText(r.cells[key], kind) });
+        if (r.corrected.includes(key)) td.append(h("span", { class: "badge warn", text: "you" }));
+        tr.append(td);
+      }
+      const act = h("td", { class: "fix" });
+      if (r.excluded || r.corrected.length) {
+        act.append(h("span", { class: "msg", text: r.excluded ? "Left out" : "" }),
+          h("button", { class: "link", onclick: () => api("/api/correct/undo", { record: r.id }).then(renderCheck) }, "Undo"));
+      }
+      if (!r.excluded) {
+        if (fields.length) act.append(h("button", { class: "link", onclick: () => editRow(agentId, sec, r, tr) }, "Fix"));
+        act.append(h("button", { class: "link", onclick: () => api("/api/correct", { id: agentId, type: sec.type, record: r.id, exclude: true }).then(renderCheck) }, "Leave out"));
+      }
+      tr.append(act);
+      return tr;
+    }));
+  return h("div", {}, h("h2", { text: `${sec.title} (${sec.rows.length})` }), sec.note ? h("p", { class: "msg", text: sec.note }) : null,
+    h("div", { class: "scroll snap-wrap" }, table));
+}
+
+function editRow(agentId, sec, r, tr) {
+  const ed = sec.editable;
+  const form = h("div", { class: "row" });
+  const inputs = {};
+  for (const [field, spec] of Object.entries(ed)) {
+    const id = `fix-${r.id}-${field}`;
+    const cur = r.cells[field];
+    inputs[field] = Array.isArray(spec)
+      ? h("select", { id }, spec.map((v) => h("option", { value: v, selected: String(v) === String(cur) ? true : null, text: String(v) })))
+      : h("input", { id, type: "number", step: "any", value: cur ?? "" });
+    form.append(h("label", { for: id, text: field.replace(/_/g, " ") }), inputs[field]);
+  }
+  const msg = h("div");
+  form.append(h("button", { class: "primary", onclick: async () => {
+    try {
+      for (const [field, el] of Object.entries(inputs)) {
+        if (String(el.value) !== String(r.cells[field] ?? "")) await api("/api/correct", { id: agentId, type: sec.type, record: r.id, field, value: el.value });
+      }
+      renderCheck();
+    } catch (e) { error(msg, e); }
+  } }, "Save"), h("button", { class: "secondary", onclick: () => renderCheck() }, "Cancel"), msg);
+  const row = h("tr", {}, h("td", { colspan: sec.columns.length + 1 }, form));
+  tr.after(row);
+}
+
+// ---- 7. ask --------------------------------------------------------------------------------
 let askAgent = "";
 function renderAsk() {
   const ready = S.agents.filter((a) => a.ready);
@@ -415,14 +502,32 @@ async function ask(question, out) {
 
 function provenanceView(p) {
   if (!p) return null;
-  const warn = [...p.stale.map((x) => "Old data: " + x), ...p.missing.map((x) => "Missing: no " + x + " from any source"), ...p.broken.map((x) => "Broken source: " + x)];
+  const warn = [...p.stale.map((x) => "Old data: " + x), ...p.missing.map((x) => "Missing: no " + x + " from any source"), ...p.broken.map((x) => "Broken source: " + x), ...(p.expired || [])];
   return h("div", {}, h("div", { class: "msg", text: "Based on: " + (p.sources.map((s) => `${s.source} (as of ${s.as_of})`).join("; ") || "no sources") }),
     warn.length ? h("div", { class: "warn", text: warn.join(". ") + "." }) : null);
+}
+
+function snapshotNote(st) {
+  if (!st || st.state === "confirmed") return null;
+  return h("div", { class: "msg" }, st.text + " ", h("button", { class: "link", onclick: () => go("check") }, "Check it"));
+}
+
+function markUnchecked(text, unchecked) {
+  // the large model's answer, with numbers that couldn't be checked marked
+  const box = h("div", { class: "pre-wrap" });
+  if (!unchecked.length) { box.textContent = text; return box; }
+  const esc = unchecked.map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).sort((a, b) => b.length - a.length);
+  const parts = text.split(new RegExp("(" + esc.join("|") + ")"));
+  box.append(...parts.map((p, i) => i % 2 ? h("mark", { title: "Not in your data and not simple arithmetic on it: the large model's own figure", text: p }) : p));
+  return box;
 }
 
 function answerView(r) {
   const route = r.route;
   const who = `${r.agent_name} agent · topic ${route.intent}`;
+  if (r.status === "refused") {
+    return h("div", { class: "answer blocked" }, h("div", { class: "tag", text: "Refused · asks the tool to act" }), h("div", { text: r.answer }));
+  }
   if (r.status === "no_data") {
     return h("div", { class: "answer local" }, h("div", { class: "tag", text: `Routed to the ${r.agent_name} agent` }),
       h("div", { text: r.answer }), h("button", { class: "secondary", onclick: () => go("sources") }, "Go to sources"));
@@ -432,7 +537,7 @@ function answerView(r) {
       h("div", { class: "tag", text: `Answered on this computer by the ${who} · ${r.seconds} s` }),
       r.status === "withheld" ? h("div", { class: "warn", text: r.note }) : null,
       h("div", { text: r.status === "withheld" ? "" : r.answer }),
-      provenanceView(r.provenance),
+      provenanceView(r.provenance), snapshotNote(r.snapshot),
       h("details", {}, h("summary", { text: "The computed facts it used" }), h("pre", { text: r.facts })));
   }
   if (r.status === "blocked") {
@@ -442,7 +547,7 @@ function answerView(r) {
   const can = S.large_model.enabled;
   return h("div", { class: "answer cloud" },
     h("div", { class: "tag", text: `Needs the large model · ${who} · ${route.escalated_by_rule ? "sent on by a fixed rule" : "the small model judged it hard"} · ${r.seconds} s` }),
-    h("p", { text: r.answer }),
+    h("p", { text: r.answer }), snapshotNote(r.snapshot),
     h("h3", { text: "Your question, as it would be sent" }), h("pre", { text: r.masked_question }),
     h("h3", { text: "The summary that would go with it" }), h("pre", { text: r.masked_context }),
     h("details", {}, h("summary", { text: "The exact request (also saved in the agent's outbox)" }), h("pre", { text: JSON.stringify(r.payload, null, 2) })),
@@ -453,7 +558,10 @@ function answerView(r) {
           const s = await runJob("/api/send", { pending_id: r.pending_id }, res);
           res.replaceChildren(h("div", { class: s.status === "error" ? "err" : "answer cloud" },
             h("div", { class: "tag", text: s.status === "error" ? "Not sent" : "Answer from the large model, names restored here" }),
-            h("div", { class: "pre-wrap", text: s.answer }), s.note ? h("p", { class: "msg", text: s.note }) : null));
+            s.status === "error" ? h("div", { class: "pre-wrap", text: s.answer }) : markUnchecked(s.answer, s.unchecked || []),
+            s.note ? h("p", { class: (s.unchecked || []).length ? "warn" : "msg", text: s.note }) : null,
+            s.number_check && s.number_check.length ? h("details", {}, h("summary", { text: "How each number was checked" }),
+              h("table", {}, s.number_check.map((c) => h("tr", {}, h("td", { text: c.text }), h("td", { text: c.status === "unchecked" ? "not checked" : c.status === "given" ? "in your data" : "worked out" }), h("td", { text: c.status === "computed" ? c.how : "" }))))) : null));
         } catch (e) { error(res, e); }
       } }, "Send this"),
       !can ? h("span", { class: "msg", text: "Sending is off. Turn it on above if you want to send masked questions." }) : null),
@@ -471,5 +579,5 @@ $("btn-test").addEventListener("click", async () => {
   const out = $("test-body");
   try { await runJob("/api/selftest", {}, out); await refresh(); } catch (e) { error(out, e); }
 });
-const STEPS = ["machine", "install", "test", "packages", "sources", "ask"];
+const STEPS = ["machine", "install", "test", "packages", "sources", "check", "ask"];
 go(STEPS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "machine");

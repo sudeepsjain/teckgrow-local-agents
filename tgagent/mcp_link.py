@@ -20,7 +20,10 @@ from . import audit, paths, store
 
 
 class NotAllowed(Exception):
-    pass
+    """A call outside the connector's read-only allow-list. Its message is the plain refusal."""
+    def __init__(self, detail: str):
+        from .authority import refuse_call
+        super().__init__(refuse_call(detail))
 
 
 class MCPFailure(Exception):
@@ -29,13 +32,13 @@ class MCPFailure(Exception):
 
 def check_call(allow: dict, tool: str, arguments: dict) -> None:
     if tool not in allow:
-        raise NotAllowed(f"tool {tool!r} isn't on this connector's allow-list")
+        raise NotAllowed(f"This source may only call {', '.join(sorted(allow))}, not {tool}.")
     rules = allow[tool]
     for k, v in (arguments or {}).items():
         if k not in rules:
-            raise NotAllowed(f"argument {k!r} of {tool} isn't allowed")
+            raise NotAllowed(f"This source may not pass {k} to {tool}.")
         if rules[k] != "*" and v not in rules[k]:
-            raise NotAllowed(f"{tool} with {k}={v!r} isn't allowed (allowed: {rules[k]})")
+            raise NotAllowed(f"This source may call {tool} only with {k} {' or '.join(map(str, rules[k]))}, not {v!r}.")
 
 
 def parse_result(result) -> object:
@@ -96,7 +99,7 @@ def fetch(manifest: dict, module, conn: dict, report=lambda m, f=None: None, ser
     if server is None:
         server = mcp["url"]
         if urlparse(server).scheme != "https" or urlparse(server).hostname not in mcp.get("hosts", []):
-            raise NotAllowed("the server address isn't one this connector declares")
+            raise NotAllowed("This source may connect only to the server address its package declares.")
 
         def on_login_url(u):
             report("Log in on the page that just opened in your browser. This continues when you're done. "

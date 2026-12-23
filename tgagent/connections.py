@@ -189,7 +189,8 @@ def refresh(conn_id: str, options: dict | None = None, report=lambda m, f=None: 
     """Fetch a source again, replace its records, and let the agents that need them prepare."""
     c = get(conn_id)
     if not consent_live(c):
-        raise ConnectionError_(f"Your consent for {c['label']} ended on {c['consent']['expires']}. Renew it first.")
+        from .authority import expired_consent
+        raise ConnectionError_(expired_consent(c["label"], c["consent"]["expires"]))
     meta, module = packages.connector_module(c["connector"])
     t0 = time.perf_counter()
     files, calls = [], []

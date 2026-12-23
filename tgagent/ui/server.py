@@ -20,8 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .. import (__version__, audit, connections, hardware, mcp_link, packages, paths, pipeline, plan, runtime,
-               selftest, slm)
+from .. import (__version__, audit, connections, corrections, hardware, mcp_link, packages, paths, pipeline, plan,
+               runtime, selftest, slm, snapshot)
 from ..artifacts import MODELS, RUNTIMES
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -134,7 +134,8 @@ def state() -> dict:
     for aid, m in packages.agents_meta().items():
         a = packages.load_agent(aid)
         agents.append({"id": aid, "name": m["name"], "package": m["package"], "needs": m["needs"],
-                       "description": m["description"], "examples": a.examples, "ready": aid in ready})
+                       "description": m["description"], "examples": a.examples, "ready": aid in ready,
+                       "snapshot": snapshot.status(aid, pipeline.raw_records(a)) if aid in ready else None})
     conns = connections.all_connections()
     for c in conns:
         c["live"] = connections.consent_live(c)
@@ -288,6 +289,21 @@ class Handler(BaseHTTPRequestHandler):
                 c = connections.get(aid)
                 if c["kind"] == "folder" and sys.platform == "win32" and Path(c["config"]["path"]).is_dir():
                     os.startfile(c["config"]["path"])          # opens File Explorer on that folder
+                return self._json({"ok": True})
+            if p == "/api/snapshot":
+                return self._json(pipeline.snapshot_view(aid))
+            if p == "/api/snapshot/confirm":
+                return self._json(pipeline.confirm_snapshot(aid))
+            if p == "/api/correct":
+                agent = packages.load_agent(aid)
+                rid, rtype = body.get("record", ""), body.get("type", "")
+                if "exclude" in body:
+                    corrections.exclude(agent, rtype, rid, bool(body["exclude"]))
+                else:
+                    corrections.set_field(agent, rtype, rid, body.get("field", ""), body.get("value"))
+                return self._json({"ok": True})
+            if p == "/api/correct/undo":
+                corrections.undo(body.get("record", ""))
                 return self._json({"ok": True})
             if p == "/api/pick-folder":
                 return self._json({"path": pick_folder()})

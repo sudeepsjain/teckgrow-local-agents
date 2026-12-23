@@ -12,6 +12,11 @@ def _print(obj) -> None:
     print(json.dumps(obj, indent=2, ensure_ascii=False, default=str))
 
 
+def packages_load(agent_id):
+    from . import packages
+    return packages.load_agent(agent_id)
+
+
 def _report(msg, frac=None):
     pct = f" {frac:.0%}" if isinstance(frac, float) else ""
     print(f"\r{msg}{pct}".ljust(100), end="" if isinstance(frac, float) and frac < 1 else "\n", flush=True)
@@ -48,6 +53,17 @@ def main(argv=None) -> int:
     q.add_argument("question")
     q.add_argument("--agent", help="ask one agent only")
     q.add_argument("--json", action="store_true", help="print the full result as JSON")
+    ck = sub.add_parser("data", help="see what an agent sees, and confirm it matches reality")
+    ck.add_argument("agent")
+    ck.add_argument("--confirm", action="store_true", help="confirm this data matches reality")
+    ck.add_argument("--all", action="store_true", help="show every row, not the first 15 of each section")
+    co = sub.add_parser("correct", help="correct a record, leave it out, or undo a correction")
+    co.add_argument("agent")
+    co.add_argument("record", help="the record id (the first 6 or more characters, from `tgagent data`)")
+    co.add_argument("--set", metavar="FIELD=VALUE")
+    co.add_argument("--exclude", action="store_true", help="leave this record out of every answer")
+    co.add_argument("--include", action="store_true", help="bring a left-out record back")
+    co.add_argument("--undo", action="store_true", help="remove your correction")
     au = sub.add_parser("audit", help="show the recent history of access, routing and sending")
     au.add_argument("-n", type=int, default=30)
     c = sub.add_parser("config", help="show or change settings")
@@ -194,6 +210,43 @@ def main(argv=None) -> int:
             print("\nWould send (masked):\n" + r["masked_question"] + "\n\n" + r["masked_context"])
             print(f"\nNothing was sent. The exact request is saved in {r.get('outbox')}. "
                   "To send it, use the setup page (tgagent ui).")
+    elif args.cmd == "data":
+        from . import pipeline
+        v = pipeline.snapshot_view(args.agent)          # build (and show) the data before confirming it
+        snap = pipeline.confirm_snapshot(args.agent) if args.confirm else None
+        print(f"{v['agent_name']}: {(snap or v['status'])['text']}")
+        for k, val in v["summary"]:
+            print(f"  {k}: {val}")
+        for sec in v["sections"]:
+            cols = sec["columns"]
+            print(f"\n{sec['title']} ({len(sec['rows'])})" + (f"  correctable: {', '.join(sec['editable'])}" if sec["editable"] else ""))
+            for r in sec["rows"] if args.all else sec["rows"][:15]:
+                mark = " [left out]" if r["excluded"] else (" [corrected: " + ", ".join(r["corrected"]) + "]" if r["corrected"] else "")
+                print(f"  {r['id'][:8]}  " + " | ".join(str(r["cells"].get(c[0], ""))[:40] for c in cols) + mark)
+            if not args.all and len(sec["rows"]) > 15:
+                print(f"  … {len(sec['rows']) - 15} more (use --all)")
+        if not args.confirm:
+            print(f"\nIf this matches reality: tgagent data {args.agent} --confirm")
+    elif args.cmd == "correct":
+        from . import corrections, pipeline
+        agent = packages_load(args.agent)
+        v = pipeline.snapshot_view(args.agent)
+        hits = [(sec["type"], r["id"]) for sec in v["sections"] for r in sec["rows"] if r["id"].startswith(args.record)]
+        if len(hits) != 1:
+            print("No record with that id." if not hits else "That id matches more than one record: give more characters.")
+            return 1
+        rtype, rid = hits[0]
+        if args.undo:
+            corrections.undo(rid)
+        elif args.exclude or args.include:
+            corrections.exclude(agent, rtype, rid, excluded=args.exclude)
+        elif args.set and "=" in args.set:
+            field, value = args.set.split("=", 1)
+            corrections.set_field(agent, rtype, rid, field.strip(), value.strip())
+        else:
+            print("Say what to do: --set FIELD=VALUE, --exclude, --include or --undo.")
+            return 1
+        print("Done. Your sources and files weren't changed; `tgagent correct ... --undo` reverses it.")
     elif args.cmd == "audit":
         from . import audit
         for e in audit.tail(args.n):

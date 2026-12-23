@@ -41,6 +41,20 @@ class Agent(BaseAgent):
     examples = ["What did I rate Dune: Part Two?", "Which films did I rate 5 stars?",
                 "How many films did I watch in March?", "What should I watch tonight from my watchlist?"]
 
+    correctable = {"films": {"rating": [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0]}}
+
+    def snapshot(self, rows: dict, totals: dict) -> dict:
+        films = sorted(rows.get("diary", []), key=lambda f: f.get("watched_on", ""), reverse=True)
+        return {"summary": [["Films", str(len(totals.get("diary", [])))],
+                            ["On your watchlist", str(len(totals.get("watchlist", [])))]],
+                "sections": [
+                    {"title": "Diary", "type": "films", "rows": films,
+                     "columns": [["watched_on", "Watched"], ["title", "Title"], ["year", "Year"],
+                                 ["rating", "Rating"], ["watched_with", "With"]]},
+                    {"title": "Watchlist", "type": "watchlist", "rows": rows.get("watchlist", []),
+                     "columns": [["title", "Title"], ["year", "Year"], ["added_on", "Added"],
+                                 ["suggested_by", "Suggested by"]]}]}
+
     def view(self, data: dict) -> dict:
         return {"diary": data.get("films", []), "watchlist": data.get("watchlist", [])}
 

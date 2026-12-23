@@ -39,10 +39,38 @@ class Agent(FinanceAgent):
     examples = ["What is my net worth?", "How is my money split across equity, debt and gold?",
                 "What are my biggest holdings?", "Is my portfolio too concentrated in IT?"]
 
+    correctable = {
+        "holdings": {"value": "number", "asset_class": ["equity", "debt", "gold", "cash", "mixed", "real_estate"]},
+        "accounts": {"balance": "number"},
+        "assets": {"value": "number"},
+        "liabilities": {"value": "number"},
+    }
+
     def view(self, data: dict) -> dict:
         s, dropped = shape(data)
         s["duplicates_ignored"] = dropped
         return s
+
+    def snapshot(self, rows: dict, totals: dict) -> dict:
+        nw = calc.net_worth(totals)
+        summary = [["Net worth", lakh(nw["net_worth"])], ["Investments", lakh(nw["investments"])],
+                   ["Bank and broker cash", lakh(nw["bank_balances"])], ["Loans", lakh(nw["liabilities"])]]
+        if totals.get("duplicates_ignored"):
+            summary.append(["Counted once", f"{len(totals['duplicates_ignored'])} holding(s) reported by two sources"])
+        for a in rows["accounts"]:
+            a["account_ending"] = "…" + str(a.get("account", ""))[-4:]
+        return {"summary": summary, "sections": [
+            {"title": "Holdings", "type": "holdings", "rows": sorted(rows["holdings"], key=lambda h: -h["value"]),
+             "columns": [["name", "Name"], ["kind", "Kind"], ["units", "Units", "number"], ["value", "Value", "money"],
+                         ["asset_class", "Class"], ["as_of", "As of"]]},
+            {"title": "Bank and broker cash", "type": "accounts", "rows": rows["accounts"],
+             "columns": [["institution", "Where"], ["account_ending", "Account"], ["balance", "Balance", "money"],
+                         ["as_of", "As of"]]},
+            {"title": "Assets without a statement", "type": "assets", "rows": rows["assets"],
+             "columns": [["name", "Name"], ["asset_class", "Class"], ["value", "Value", "money"], ["as_of", "As of"]]},
+            {"title": "Loans", "type": "liabilities", "rows": rows["liabilities"],
+             "columns": [["name", "Name"], ["value", "Outstanding", "money"], ["as_of", "As of"]]},
+        ]}
 
     def facts(self, intent: str, question: str, data: dict) -> dict:
         fn = {"net_worth": calc.net_worth, "balances": calc.balances, "allocation": calc.allocation,

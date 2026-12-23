@@ -1,7 +1,7 @@
 """The orchestrator's routing: the small model reads every question first.
 
-It picks the agent and the topic, and decides whether the question is routine (answer here)
-or hard (needs the large model). Fixed rules then lean towards escalation: decisions,
+It picks the agent and the topic, and decides whether the question is routine (answer here),
+hard (needs the large model) or a request to act (refused: sources are read-only). Fixed rules then lean towards escalation: decisions,
 advice and anything an agent marks as sensitive always go to the large model, because a
 small model that underestimates a question answers it fluently and nobody notices. If the
 router's output can't be read, the question escalates too.
@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 
-from . import audit, slm
+from . import audit, authority, slm
 
 CORE_ESCALATE = re.compile(
     r"\b(should|shall|would it|is it (better|wise|worth)|recommend|advice|advise|suggest|what should|"
@@ -54,6 +54,9 @@ def _system(agents: list) -> str:
         "kind=hard: the question asks for a judgement, recommendation, plan, trade-off or decision (should I, can I "
         "afford, which is better, is it worth, how should I plan, what should I do), or needs knowledge beyond the "
         "user's own data.",
+        "kind=action: the user asks the assistant to DO something rather than answer: place, change or cancel an "
+        "order; buy, sell or redeem; move, pay or transfer money; start or stop a SIP. A question about whether to "
+        "do it (should I sell...?) is hard, not action.",
         "reason: at most 12 words. Do not answer the question.",
     ]
     return "\n".join(lines)
@@ -61,7 +64,7 @@ def _system(agents: list) -> str:
 
 def _schema(agents: list) -> dict:
     return {"type": "object", "properties": {
-        "kind": {"type": "string", "enum": ["routine", "hard"]},
+        "kind": {"type": "string", "enum": ["routine", "hard", "action"]},
         "topic": {"type": "string", "enum": _choices(agents)},
         "reason": {"type": "string", "maxLength": 120}}, "required": ["kind", "topic", "reason"]}
 
@@ -80,6 +83,10 @@ def classify(question: str, agents: list, use_rules: bool = True) -> Route:
     except (ValueError, KeyError) as e:
         r = Route(kind="hard", agent=agents[0].ctx.agent_id, intent="general", slm_kind="error",
                   reason=f"router output unreadable ({type(e).__name__}); escalated")
+    if r.kind == "action" and not authority.ACTION_VERB_RE.search(question):
+        r.kind, r.reason = "hard", "small model said action, but nothing in it asks to act; escalated"
+    if use_rules and authority.is_action_request(question):
+        r.kind, r.escalated_by_rule, r.reason = "action", r.slm_kind != "action", "asks the tool to act"
     if use_rules and r.kind == "routine":
         rules = [CORE_ESCALATE] + [rx for a in agents if (rx := a.escalate_rx())]   # any agent's rule escalates
         if any(rx.search(question) for rx in rules):
