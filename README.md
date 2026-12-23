@@ -4,12 +4,17 @@ Private agents that run a small language model on your own Windows PC. Your file
 machine. A large model is on call only for hard questions, and only sees a masked summary that you
 review and approve first.
 
-Version 0.1, Windows 10/11 on x64. Built and tested on an AMD Ryzen AI 9 HX 370 laptop. Read
-[the test write-up](https://www.teckgrow.com/blog/) for what we measured and what it doesn't prove.
+Version 0.1, Windows 10/11 on x64. Built and tested on an AMD Ryzen AI 9 HX 370 laptop. The
+[TeckGrow blog](https://teckgrow.com/blog/index.html) has the step-by-step guide and the benchmark
+behind the tool's choices.
 
 ## Install
 
+Download this repository (**Code → Download ZIP**, then extract it) or clone it:
+
 ```powershell
+git clone https://github.com/sudeepsjain/teckgrow-local-agents.git
+cd teckgrow-local-agents
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
@@ -152,3 +157,8 @@ python -m venv .venv; .venv\Scripts\pip install -e ".[dev,finance,cloud]"
 $env:TGAGENT_HOME = "$PWD\.home"; .venv\Scripts\tgagent ui
 python scripts\routing_check.py               # 20 labelled finance questions (needs a running model)
 ```
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). The model and runtimes the installer downloads have their own licences:
+Qwen3 (Apache-2.0), llama.cpp (MIT), FastFlowLM (see its repository), uv (MIT or Apache-2.0).
