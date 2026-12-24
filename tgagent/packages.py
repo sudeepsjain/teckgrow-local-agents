@@ -8,13 +8,14 @@ A package is a folder with a `package.json` and Python code. It can hold:
               never reads a source itself, so a new connector (say, a broker's MCP server)
               feeds existing agents with no change to them.
 
-The catalogue (catalogue.json) lists packages. Each entry points to a folder (development)
-or to a zip with a pinned SHA-256. Installing shows the declared permissions first.
+Packages are published in their own repository (teckgrow-agents) as zips. A person downloads
+one and adds it here: the tool unpacks it into a staging folder, checks the manifest, and shows
+what each agent reads and each connector may reach before anything is installed or run.
 
 What the core enforces: an agent gets only the record types it declared, from sources whose
 consent is live; an MCP connector can call only the tools and argument values its manifest
 allows, and only on the hosts it declares. What it can't yet enforce: a package's own Python
-code runs with your permissions, so install packages only from a catalogue you trust.
+code runs with your permissions, so add packages only from a source you trust.
 """
 from __future__ import annotations
 
@@ -24,19 +25,19 @@ import json
 import re
 import shutil
 import subprocess
+import secrets
 import sys
-import tempfile
+import time
+import zipfile
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-import httpx
-
-from . import __version__, paths
+from . import __version__, audit, paths
 from .agent_api import BaseAgent, Context
-from .download import extract_zip, fetch
+from .download import extract_zip, sha256
 from .store import Store
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,39}$")
 TYPE_RE = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 REQUIRED = ("id", "name", "version", "description", "permissions")
@@ -97,18 +98,12 @@ def validate(m: dict) -> list[str]:
     return errs
 
 
-# ---- catalogue ---------------------------------------------------------------------------
-def catalogue() -> dict:
-    src = paths.load().get("catalogue") or str(REPO_ROOT / "catalogue.json")
-    if src.startswith(("https://", "http://")):
-        cat = httpx.get(src, timeout=30, follow_redirects=True).json()
-        base = src.rsplit("/", 1)[0]
-    else:
-        cat = json.loads(Path(src).read_text(encoding="utf-8"))
-        base = str(Path(src).parent)
-    for p in cat.get("packages", []):
-        p["_base"] = base
-    return cat
+# ---- adding a package from a zip or a folder ----------------------------------------------
+STAGING_HOURS = 2
+MAX_UPLOAD = 50 * 2**20          # the zip itself
+MAX_UNPACKED = 200 * 2**20       # what it expands to: refuses zip bombs
+MAX_FILES = 3000
+TOKEN_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 def installed() -> dict[str, dict]:
@@ -119,6 +114,12 @@ def installed() -> dict[str, dict]:
             if mf.exists():
                 out[d.name] = json.loads(mf.read_text(encoding="utf-8"))
     return out
+
+
+def install_info(package_id: str) -> dict:
+    """When and from what file a package was added."""
+    f = paths.PACKAGES / package_id / ".install.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
 
 
 def connectors() -> dict[str, dict]:
@@ -144,51 +145,149 @@ def _pip_install(reqs: list[str]) -> None:
         raise PackageError("Couldn't install the package's Python dependencies:\n" + (r.stdout + r.stderr)[-600:])
 
 
-def install(package_id: str, report=lambda m, f=None: None) -> dict:
-    cat = catalogue()
-    entry = next((p for p in cat.get("packages", []) if p["id"] == package_id), None)
-    if not entry:
-        raise PackageError(f"{package_id} isn't in the catalogue")
-    src = entry["source"]
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        if src["type"] == "folder":
-            folder = Path(entry["_base"]) / src["path"]
-        elif src["type"] == "zip":
-            url = src["url"] if src["url"].startswith("https://") else f"{entry['_base']}/{src['url']}"
-            z = tmp / "package.zip"
-            if url.startswith("https://"):
-                fetch(url, z, src["sha256"], lambda d, t: report(f"Downloading {entry['name']}", d / t if t else None))
-            else:
-                from .download import sha256
-                shutil.copy(url, z)
-                if sha256(z) != src["sha256"]:
-                    raise PackageError("Checksum mismatch: the package was not installed.")
-            folder = extract_zip(z, tmp / "x")
-        else:
-            raise PackageError(f"unknown source type {src['type']!r}")
-        mf = folder / "package.json"
-        if not mf.exists():
-            raise PackageError("The package has no package.json")
-        m = json.loads(mf.read_text(encoding="utf-8"))
-        errs = validate(m)
-        if m.get("id") != package_id:
-            errs.append("its id doesn't match the catalogue entry")
-        others = {k: v for k, v in installed().items() if k != package_id}
-        taken = {c["id"] for o in others.values() for c in o.get("connectors", []) + o.get("agents", [])}
-        errs += [f"id {x['id']!r} is already used by another package"
-                 for x in m.get("connectors", []) + m.get("agents", []) if x["id"] in taken]
-        if errs:
-            raise PackageError("The package's manifest has problems: " + "; ".join(errs))
-        report(f"Installing dependencies for {m['name']}", None)
-        _pip_install(m.get("requires", []))
-        dest = paths.PACKAGES / package_id
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.copytree(folder, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    _unload(package_id)
-    report(f"{m['name']} {m['version']} installed.", 1.0)
-    return m
+def _staging() -> Path:
+    d = paths.HOME / "staging"
+    d.mkdir(parents=True, exist_ok=True)
+    cutoff = time.time() - STAGING_HOURS * 3600
+    for old in d.iterdir():
+        if old.stat().st_mtime < cutoff:
+            shutil.rmtree(old, ignore_errors=True)
+    return d
+
+
+def _manifests(root: Path) -> list[Path]:
+    """package.json files up to three folders deep: a package zip, a GitHub 'Download ZIP' of one
+    package (one wrapping folder), or of the whole agents repository (folder/packages/<id>/)."""
+    found: list[Path] = []
+    for depth in range(4):
+        for p in sorted(root.glob("/".join(["*"] * depth + ["package.json"]))):
+            if p.is_file() and not any(f.parent in p.parents for f in found):    # not inside a package already found
+                found.append(p)
+    return found
+
+
+def _check_zip(z: Path) -> None:
+    if z.stat().st_size > MAX_UPLOAD:
+        raise PackageError(f"That file is larger than {MAX_UPLOAD // 2**20} MB, which no agent package needs.")
+    if not zipfile.is_zipfile(z):
+        raise PackageError("That isn't a zip file. Agent packages are .zip files.")
+    with zipfile.ZipFile(z) as zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_FILES or sum(i.file_size for i in infos) > MAX_UNPACKED:
+            raise PackageError("That zip expands to far more than an agent package should, so it wasn't opened.")
+
+
+def _summary(m: dict, mf: Path, have: dict) -> dict:
+    errs = validate(m)
+    root = mf.parent
+    for part in m.get("connectors", []) + m.get("agents", []):
+        entry = part.get("entry", "")
+        target = (root / entry).resolve()
+        if not entry or root.resolve() not in target.parents or not target.is_file():
+            errs.append(f"{part.get('id', '?')}: its code file {entry!r} isn't in the package")
+    others = {k: v for k, v in have.items() if k != m.get("id")}
+    taken = {x["id"]: pid for pid, o in others.items() for x in o.get("connectors", []) + o.get("agents", [])}
+    errs += [f"{x['id']!r} is already used by the installed package {taken[x['id']]!r}"
+             for x in m.get("connectors", []) + m.get("agents", []) if x.get("id") in taken]
+    old = have.get(m.get("id"), {}).get("version")
+    if old and not errs and _ver(m["version"]) < _ver(old):
+        errs.append(f"version {m['version']} is older than the installed {old}")
+    return {"id": m.get("id"), "name": m.get("name"), "version": m.get("version"), "author": m.get("author"),
+            "category": m.get("category"), "description": m.get("description"),
+            "agents": m.get("agents", []), "connectors": m.get("connectors", []),
+            "permissions": m.get("permissions", {}), "requires": m.get("requires", []),
+            "sample_note": (m.get("sample") or {}).get("note", ""), "installed_version": old,
+            "errors": errs, "folder": mf.parent.as_posix()}
+
+
+def inspect(src: Path, name: str | None = None) -> dict:
+    """Unpack a package zip (or copy a folder) into a staging area and say what it contains and may
+    do. Nothing is installed or run: the person reads this first, then installs."""
+    src = Path(src)
+    token = secrets.token_hex(8)
+    stage = _staging() / token
+    unpacked = stage / "x"
+    digest = None
+    if src.is_dir():
+        shutil.copytree(src, unpacked, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
+    else:
+        _check_zip(src)
+        digest = sha256(src)
+        try:
+            extract_zip(src, unpacked)
+        except ValueError as e:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise PackageError(str(e)) from None
+    found = _manifests(unpacked)
+    if not found:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise PackageError("There's no package.json in it, so it isn't a TeckGrow agent package.")
+    have = installed()
+    pkgs = []
+    for mf in found:
+        try:
+            m = json.loads(mf.read_text(encoding="utf-8"))
+        except (ValueError, UnicodeDecodeError) as e:
+            pkgs.append({"id": None, "name": mf.parent.name, "errors": [f"package.json can't be read: {e}"],
+                         "folder": mf.parent.as_posix()})
+            continue
+        pkgs.append(_summary(m, mf, have))
+    preview = {"token": token, "file": name or src.name, "sha256": digest, "packages": pkgs}
+    (stage / "preview.json").write_text(json.dumps(preview), encoding="utf-8")
+    return preview
+
+
+def discard(token: str) -> None:
+    if TOKEN_RE.match(token or ""):
+        shutil.rmtree(_staging() / token, ignore_errors=True)
+
+
+def install_staged(token: str, ids: list[str], report=lambda m, f=None: None,
+                   skip_requirements: bool = False) -> list[dict]:
+    if not TOKEN_RE.match(token or ""):
+        raise PackageError("Upload the package again.")
+    stage = _staging() / token
+    pf = stage / "preview.json"
+    if not pf.exists():
+        raise PackageError("That upload has expired. Upload the package again.")
+    preview = json.loads(pf.read_text(encoding="utf-8"))
+    done = []
+    try:
+        for pid in ids:
+            p = next((x for x in preview["packages"] if x["id"] == pid), None)
+            if not p:
+                raise PackageError(f"{pid} isn't in that upload")
+            folder = Path(p["folder"])
+            m = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+            errs = _summary(m, folder / "package.json", installed())["errors"]      # again, at install time
+            if errs:
+                raise PackageError(f"{m.get('name', pid)} can't be installed: " + "; ".join(errs))
+            if not skip_requirements and m.get("requires"):
+                report(f"Installing what {m['name']} needs ({', '.join(m['requires'])})…", None)
+                _pip_install(m["requires"])
+            dest = paths.PACKAGES / pid
+            if dest.exists():
+                shutil.rmtree(dest)
+            shutil.copytree(folder, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            (dest / ".install.json").write_text(json.dumps({
+                "installed_at": datetime.now().isoformat(timespec="seconds"), "file": preview["file"],
+                "sha256": preview["sha256"], "replaced": p.get("installed_version")}), encoding="utf-8")
+            _unload(pid)
+            audit.log("package_installed", package=pid, version=m["version"], file=preview["file"],
+                      sha256=preview["sha256"], replaced=p.get("installed_version"))
+            report(f"{m['name']} {m['version']} installed.", 1.0)
+            done.append(m)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return done
+
+
+def install_from(src: Path, report=lambda m, f=None: None, ids: list[str] | None = None,
+                 skip_requirements: bool = False) -> list[dict]:
+    """Inspect and install in one go (the command line, after its own prompt, and tests)."""
+    preview = inspect(src)
+    ids = ids or [p["id"] for p in preview["packages"]]
+    return install_staged(preview["token"], ids, report, skip_requirements=skip_requirements)
 
 
 def remove(package_id: str, delete_data: bool = False) -> None:
@@ -202,6 +301,7 @@ def remove(package_id: str, delete_data: bool = False) -> None:
             connections.revoke(conn["id"], reason="package removed")
     shutil.rmtree(dest)
     _unload(package_id)
+    audit.log("package_removed", package=package_id, version=m.get("version"), deleted_data=delete_data)
     if delete_data:
         for a in m.get("agents", []):
             shutil.rmtree(paths.DATA / "agents" / a["id"], ignore_errors=True)

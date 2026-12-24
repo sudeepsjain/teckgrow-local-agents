@@ -5,16 +5,17 @@
 .DESCRIPTION
   1. Downloads uv (Astral's Python manager), pinned to one version and checked against its SHA-256.
   2. Uses uv to install a private Python 3.12 and a virtual environment. Your system Python isn't touched.
-  3. Installs the tool and copies the package catalogue.
+  3. Installs the tool and adds TeckGrow Agents to the Start menu.
   4. Checks your processor, graphics, NPU and memory.
-  5. Opens the setup page in your browser, where you choose and install the model.
+  5. Opens TeckGrow Agents in your browser, where you install the model and run the self-test.
+     After that it opens on the chat. Agents are added separately, from the zips published at
+     https://github.com/sudeepsjain/teckgrow-agents
 
   Everything goes into %LOCALAPPDATA%\TeckGrowAgents (or -InstallDir). To remove it, run
   `tgagent stop` and delete that folder.
 
 .PARAMETER Source
-  Folder holding the tool's source (pyproject.toml, catalogue.json, packages\). Defaults to the folder
-  this script is in.
+  Folder holding the tool's source (pyproject.toml, tgagent\). Defaults to the folder this script is in.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File install.ps1
@@ -86,20 +87,11 @@ if (-not (Test-Path (Join-Path $Venv 'Scripts\python.exe'))) {
 }
 $Py = Join-Path $Venv 'Scripts\python.exe'
 Step 'Installing TeckGrow Local Agents'
-& $Uv pip install --python $Py "$Source[cloud,finance]"
+& $Uv pip install --python $Py "$Source[cloud]"
 if ($LASTEXITCODE) { throw 'Installing the tool failed.' }
 $Tg = Join-Path $Venv 'Scripts\tgagent.exe'
 
-# ---- 3. package catalogue -------------------------------------------------------------
-$Cat = Join-Path $InstallDir 'catalogue'
-if (Test-Path $Cat) { Remove-Item $Cat -Recurse -Force }
-New-Item -ItemType Directory -Force $Cat | Out-Null
-Copy-Item (Join-Path $Source 'catalogue.json') $Cat
-Copy-Item (Join-Path $Source 'packages') $Cat -Recurse
-Get-ChildItem $Cat -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
-& $Tg config --catalogue (Join-Path $Cat 'catalogue.json') | Out-Null
-
-# ---- 4. launcher ----------------------------------------------------------------------
+# ---- 3. launcher ----------------------------------------------------------------------
 $Launcher = Join-Path $InstallDir 'TeckGrow Agents.cmd'
 @"
 @echo off
@@ -115,13 +107,13 @@ $sh.Description = 'Private agents with a small model on this PC'
 $sh.Save()
 }
 
-# ---- 5. machine check and setup page --------------------------------------------------
+# ---- 4. machine check, then the page --------------------------------------------------
 Step 'Checking this machine'
 & $Tg check | Out-Null
 & $Tg status
 Write-Host "`nInstalled in $InstallDir"
 Write-Host "Start it any time from the Start menu: TeckGrow Agents"
 if (-not $NoLaunch) {
-  Step 'Opening the setup page (keep this window open while you use it)'
+  Step 'Opening TeckGrow Agents (keep this window open while you use it; routines run while it is open)'
   & $Tg ui
 }

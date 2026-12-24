@@ -101,6 +101,21 @@ def is_running(cfg: dict | None = None) -> bool:
         return False
 
 
+def _port_taken(port: int) -> bool:
+    """Something already listens there: another copy of this tool, or another program."""
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.5)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _free_port() -> int:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def start(wait: float = 180) -> dict:
     cfg = paths.load()
     plan = cfg.get("plan")
@@ -108,6 +123,13 @@ def start(wait: float = 180) -> dict:
         raise RuntimeError("No plan yet. Run the machine check first.")
     if is_running(cfg):
         return {"running": True, "already": True}
+    # Windows lets a second server start on a port that's in use, and our requests would then reach
+    # the other one. Move to a free port instead (and remember it).
+    key = "flm_port" if plan["runtime"] == "flm" else "llamacpp_port"
+    if _port_taken(cfg[key]):
+        cfg = paths.update(**{key: _free_port()})
+        from . import slm
+        slm.reset_endpoint()
     exe = find_exe(plan["runtime"])
     if not exe:
         raise RuntimeError("The runtime isn't installed yet.")

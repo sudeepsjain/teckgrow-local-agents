@@ -23,8 +23,11 @@ No administrator rights are needed. The script:
 1. downloads [uv](https://github.com/astral-sh/uv) 0.14.0 and checks its SHA-256;
 2. installs a private Python 3.12 and the tool into `%LOCALAPPDATA%\TeckGrowAgents` (your system
    Python isn't touched);
-3. copies the package catalogue, adds **TeckGrow Agents** to the Start menu, checks your hardware;
-4. opens the setup page in your browser.
+3. adds **TeckGrow Agents** to the Start menu and checks your hardware;
+4. opens TeckGrow Agents in your browser for the last setup steps: the model and the self-test.
+
+After that it opens on the chat. Agents are added separately: download a package from
+[TeckGrow agents](https://github.com/sudeepsjain/teckgrow-agents) and add it in the tool.
 
 To remove it: `tgagent stop`, then delete `%LOCALAPPDATA%\TeckGrowAgents` and the Start-menu entry.
 
@@ -40,7 +43,9 @@ To remove it: `tgagent stop`, then delete `%LOCALAPPDATA%\TeckGrowAgents` and th
                               each behind a consent: sees · can do · until · revoke
 ```
 
-- A **package** brings **connectors** and **agents**. You install packages from a catalogue.
+- A **package** brings **connectors** and **agents**. Packages are published as zips in their own
+  repository, [teckgrow-agents](https://github.com/sudeepsjain/teckgrow-agents). You download one
+  and add it: the tool shows what it reads and may reach before anything is installed.
 - A **connector** reads one kind of source and turns it into typed records, such as
   `transactions` or `holdings`. It's either a folder connector (files you download) or an MCP
   connector (a service's official MCP server).
@@ -74,40 +79,58 @@ To remove it: `tgagent stop`, then delete `%LOCALAPPDATA%\TeckGrowAgents` and th
 Sources are not tools the model can call. Code fetches them when you press **Read now**; the
 models only see records that were already fetched.
 
-## The setup flow
+## Using it
 
-The setup page (`tgagent ui`) walks through seven steps. Each one is also a command.
+**Setup, once.** Three steps, then the tool opens on the chat. Each is also a command.
 
 | Step | What happens | Command |
 |---|---|---|
 | 1. Your machine | Detects the CPU, graphics, NPU, memory and battery, and recommends where to run the model. You can change it. | `tgagent check`, `tgagent plan --processor npu` |
 | 2. Install the model | Downloads the runtime and model, checks each against a pinned SHA-256, and starts a server on 127.0.0.1 only. | `tgagent install`, `tgagent start` |
-| 3. Self-test | Tests this exact setup with made-up data: strict JSON output, finding names, speed, each agent's own checks, and the orchestrator routing across all agents. | `tgagent selftest` |
-| 4. Packages | Shows each package's agents (what they read) and connectors (what they bring in, and whether they use the internet). Install, or try it with sample data. | `tgagent packages install finance-india`, `tgagent packages sample finance-india` |
-| 5. Sources | Add a source: choose a folder (or an MCP server), read the consent, choose how long it lasts. Then read it. Renew, revoke, see the activity log. | `tgagent sources add bank-statements --path D:\Statements`, `tgagent sources refresh <id>`, `tgagent sources revoke <id>`, `tgagent audit` |
-| 6. Check your data | Choose an agent and see what it sees. Fix a value, leave out a record, undo either, and confirm the data matches reality. | `tgagent data cashflow`, `tgagent correct cashflow 4701e17d --set category=dining`, `tgagent correct portfolio 9c0f --exclude`, `tgagent data cashflow --confirm` |
-| 7. Ask | The orchestrator picks the agent. Routine questions are answered on the machine. Hard ones show the exact masked request; you choose whether to send it. | `tgagent ask "What is my net worth?"` |
+| 3. Self-test | Tests this exact setup with made-up data: strict JSON output, finding names, speed, each agent's own checks, and the orchestrator routing across all agents. Run it again after adding an agent. | `tgagent selftest` |
 
-## Packages
+**Then:**
 
-Two come with 0.2:
+| Page | What you do there | Command |
+|---|---|---|
+| Chat | Ask anything. The orchestrator sends it to the right agent, or choose one (or start with `@movies`). Routine questions are answered on the machine; hard ones show the exact masked request and wait for you to send it; requests to act are refused. Routine results appear here too. The chat is kept encrypted, and you can clear it. | `tgagent ask "What is my net worth?"` |
+| Agents | **Add an agent** from a downloaded zip: review, then install. Open an agent to try its sample data, add sources (each with its consent), and check and confirm its data. Remove a package. | `tgagent add finance-india-0.2.0.zip`, `tgagent packages sample finance-india`, `tgagent sources add bank-statements --path D:\Statements`, `tgagent data cashflow`, `tgagent correct cashflow 4701e17d --set category=dining` |
+| Routines | A question on a schedule: every day, week or month at a time you choose, asking one agent or any. Run now, pause, delete. | `tgagent routines add --question "What did I spend this month?" --every month --day 31 --at 20:00` |
+| Activity | Every consent, read, routing decision, routine, package added or removed, and sent request. Counts only, never the data. | `tgagent audit` |
+| Setup | The three setup steps again, and whether masked questions may be sent to a large model. | |
 
-- **finance-india** has two agents:
-  - **Portfolio**: net worth, allocation, holdings, concentration and balances.
-  - **Cash flow and goals**: spending, SIP checks, emergency money and goals.
+**Routines** run while TeckGrow Agents is open. If it was closed at the scheduled time, a routine
+runs once when you next open it, marked late. A routine can only ask: it is refused if its question
+asks to buy, sell or move money, and it never sends anything to a large model by itself. A hard
+question waits in the chat for your approval like any other. To run routines without the page open,
+schedule `tgagent routines run-due` with Windows Task Scheduler.
 
-  It has five connectors:
-  - **Bank statement CSVs**: the two sample layouts for now.
-  - **CAS PDF**: the CAMS/KFintech statement. You enter its password at each read, and it isn't
-    stored.
-  - **Broker holdings CSV**.
-  - **Zerodha Kite (MCP)**: see below.
-  - **Assets and goals you type in**.
+## Agents
 
-  Amounts sent to a large model become shares of your investments (Portfolio) or MI, months of
-  take-home income (Cash flow).
-- **movie-notes** is a film-diary connector and an agent. It's a small example showing that
-  agents aren't tied to finance.
+Agents are in their own repository, [teckgrow-agents](https://github.com/sudeepsjain/teckgrow-agents),
+with their release zips, their SHA-256s, and a guide to writing your own. Two are published with 0.2:
+
+- **Personal finance (India)**. Two agents: Portfolio (net worth, allocation, holdings,
+  concentration, balances) and Cash flow and goals (spending, SIP checks, emergency money, goals).
+  Five connectors: bank statement CSVs, the CAS PDF, a broker holdings CSV, Zerodha Kite through its
+  official MCP server, and assets you type in.
+- **Movie notes**. A film-diary connector and agent: a small example showing that agents aren't
+  tied to finance.
+
+### Adding a package
+
+The page and `tgagent add` accept a package zip, a GitHub "Download ZIP" of one package, or of the
+whole agents repository (you then tick the packages you want). The tool:
+
+- unpacks it into a staging folder, refusing paths that escape it and zips that expand to more than
+  200 MB;
+- checks the manifest with the same rules as the build, checks that every code file named is inside
+  the package, and refuses a package whose agent or connector ids clash with an installed one, or an
+  older version over a newer one;
+- shows the file's SHA-256, each agent's record types, each connector's internet access, the
+  large-model permission and any Python libraries it needs. **Nothing runs until you install.**
+
+A newer version replaces the old one and keeps your sources, corrections and chat.
 
 ### Connecting to an MCP server: Zerodha Kite
 
@@ -126,80 +149,12 @@ The Kite connector uses Zerodha's official MCP server (`https://mcp.kite.trade/m
 Connecting your real Zerodha account is your decision. The tests use a fake server with made-up
 holdings.
 
-### Write your own connector and agent
-
-A package is a folder with `package.json`, `connectors/` and `agents/`:
-
-```json
-{
-  "id": "reading-list", "name": "Reading list", "version": "0.1.0", "min_core": "0.2.0",
-  "description": "Your books and notes.", "requires": [],
-  "connectors": [{"id": "books-csv", "name": "Books (CSV)", "kind": "folder",
-                  "entry": "connectors/books.py", "provides": ["books"],
-                  "description": "title, author, finished_on, rating",
-                  "folder": {"pattern": "*.csv", "help": "Where you keep books.csv"}}],
-  "agents": [{"id": "books", "name": "Reading list", "entry": "agents/books.py",
-              "needs": ["books"], "description": "How much you read, and what."}],
-  "permissions": {"large_model": "Masked summary, only when you approve"},
-  "sample": {"folders": {"books-csv": "sample/books"}}
-}
-```
-
-```python
-# connectors/books.py: a folder connector. It turns one file into records, nothing else.
-def detect(path):                 # is this file mine?
-    return path.suffix == ".csv"
-
-def parse(path, options=None):    # -> {record type: [records]}
-    return {"books": [...]}
-```
-
-An MCP connector instead declares `"kind": "mcp"` and `mcp: {url, hosts, allow}`, and implements
-`async def fetch(call, report)`, where `call(tool, args)` is checked against `allow`.
-
-```python
-# agents/books.py: an agent. It gets only the record types it declared in "needs".
-from tgagent.agent_api import BaseAgent
-from tgagent.masking import Vault
-
-class Agent(BaseAgent):
-    data_description = "reading list"
-    intents = {"stats": "how many books, when, average ratings"}
-
-    def facts(self, intent, question, data):          # plain code does the maths
-        return {"books_finished": len(data["books"])}
-
-    def build_vault(self, data):                      # identifiers to mask
-        return Vault()
-
-    def masked_context(self, data, vault, question):  # the minimum a large model needs
-        return f"Books read: {len(data['books'])}"
-```
-
-Optional hooks:
-- `prepare(data, report)` runs after a source is read. The finance package uses it to sort
-  transactions with the small model once, not on every question.
-- `view(data)` shapes the records before `facts`.
-- `selftest(sample)` adds your own checks to the self-test.
-- `correctable = {"books": {"rating": "number", "shelf": ["read", "reading"]}}` lists the fields a
-  person may correct, and `snapshot(rows, totals)` lays out what they check and confirm.
-
-The core handles the rest:
-- consent, records, corrections, confirmation, provenance and the activity log;
-- routing, refusing requests to act, explaining facts with every number checked, and checking
-  the large model's numbers;
-- masking, the leak check and the injection guard;
-- the encrypted store and the large-model call.
-
-Add the package to `catalogue.json` with `python scripts/build_catalogue.py`. With `--zip URL`, the
-script zips each package and pins its SHA-256 for publishing.
-
 ## What protects your data
 
 - The model server listens on 127.0.0.1 only. llama-server requires a random API key.
-- The setup page requires a one-time token, a same-site cookie and a local Host header, so other
+- The page requires a one-time token, a same-site cookie and a local Host header, so other
   websites open in your browser can't reach it.
-- Records, agents' own data and MCP sign-ins are encrypted (Fernet / AES-GCM). The key is
+- Records, agents' own data, the chat, routines and MCP sign-ins are encrypted (Fernet / AES-GCM). The key is
   protected with Windows DPAPI, so it only opens for your Windows account on this PC.
 - Folder sources read only the folder you chose (not its subfolders) and only the file pattern
   you consented to. MCP sources reach only their declared host, and only the read-only tools and
@@ -220,26 +175,28 @@ script zips each package and pins its SHA-256 for publishing.
 
 - **Package code isn't sandboxed.** The core enforces what an agent receives and which MCP calls
   a connector can make. But a package's own Python could still read other files or use the
-  network. Install packages only from a catalogue you trust.
+  network. Add packages only from a source you trust, and check the SHA-256 the tool shows against
+  the one published with the release.
+- Routines run only while TeckGrow Agents is open (or when Windows Task Scheduler runs
+  `tgagent routines run-due`).
 - The number check follows one step of arithmetic (a sum, a difference, a share, a monthly
   amount, a half). A figure that needs several steps is highlighted as unchecked even when it's
   right, so the check errs towards caution.
 - Each agent lets you correct only the fields its author listed as correctable.
-- The Kite connector is tested against a fake server only. Zerodha's own page for its MCP server
-  is the reference for what it offers.
 - Email connectors (for example, CAS statements arriving in Gmail) are planned.
 - Windows on x64 only. Arm64 and macOS are planned.
 - Only AMD XDNA 2 NPUs are used.
 - Qwen3-1.7B, for PCs with less memory, hasn't been tested by us.
-- The bank connector reads the two sample bank layouts. Real banks' formats need their own
-  modules.
+- Each agent's own limits are listed in the agents repository.
 - Answers are information, not financial advice.
 
 ## Development
 
 ```powershell
-python -m venv .venv; .venv\Scripts\pip install -e ".[dev,finance,cloud]" playwright
+git clone https://github.com/sudeepsjain/teckgrow-agents ..\teckgrow-agents   # the tests use its packages
+python -m venv .venv; .venv\Scripts\pip install -e ".[dev,cloud]" pypdf playwright
 .venv\Scripts\pytest                          # offline tests, no model needed
+.venv\Scripts\tgagent add ..\teckgrow-agents\packages\finance-india          # a folder works while developing
 $env:TGAGENT_HOME = "$PWD\.home"; .venv\Scripts\tgagent ui
 python scripts\routing_check.py               # 29 labelled questions across all agents, incl. requests to act (needs a running model)
 ```

@@ -117,12 +117,17 @@ def test_verify_numbers():
 
 # ---- packages, sources and consent -------------------------------------------------------
 ROOT = Path(__file__).resolve().parents[1]
+# The agents live in their own repository (teckgrow-agents). Tests that need them look for it next
+# to this one, or where TG_AGENTS_DIR points, and are skipped if it isn't there.
+AGENTS = Path(os.environ.get("TG_AGENTS_DIR") or ROOT.parent / "teckgrow-agents") / "packages"
 
 
 def _install_all():
     from tgagent import packages
+    if not AGENTS.is_dir():
+        pytest.skip("the teckgrow-agents repository isn't next to this one (or set TG_AGENTS_DIR)")
     for pid in ("finance-india", "movie-notes"):
-        packages.install(pid)
+        packages.install_from(AGENTS / pid, skip_requirements=True)
     return packages
 
 
@@ -141,7 +146,7 @@ def _sample_sources(pid):
 
 def test_manifest_validation():
     from tgagent import packages
-    for mf in (ROOT / "packages").glob("*/package.json"):
+    for mf in AGENTS.glob("*/package.json"):
         assert packages.validate(json.loads(mf.read_text(encoding="utf-8"))) == [], mf
     assert packages.validate({"id": "Bad Id"})
     bad_mcp = {"id": "x-pkg", "name": "x", "version": "0.2.0", "description": "x", "permissions": {"large_model": "no"},
@@ -415,3 +420,168 @@ def test_expired_consent_is_named_in_the_answer(home):
     assert prov["expired"] and prov["expired"][0].startswith(authority.PHRASE)
     with pytest.raises(connections.ConnectionError_, match="outside the authority"):
         connections.refresh(cas["id"], {"password": "x"})
+
+
+# ---- adding agents from a zip -------------------------------------------------------------------
+HELLO_AGENT = "from tgagent.agent_api import BaseAgent\n\nclass Agent(BaseAgent):\n    data_description = 'notes'\n"
+
+
+def _manifest(pid="hello-notes", agent="hello", version="0.1.0", entry="agents/hello.py"):
+    return {"id": pid, "name": "Hello notes", "version": version, "description": "A test package.",
+            "author": "Tests", "permissions": {"large_model": "never"},
+            "agents": [{"id": agent, "name": "Hello", "entry": entry, "needs": ["notes"], "description": "Notes."}]}
+
+
+def _zip(path, files: dict):
+    with zipfile.ZipFile(path, "w") as z:
+        for name, content in files.items():
+            z.writestr(name, content if isinstance(content, str) else json.dumps(content))
+    return path
+
+
+def _pkg_files(prefix="", **kw):
+    m = _manifest(**kw)
+    return {f"{prefix}package.json": m, f"{prefix}__init__.py": "", f"{prefix}agents/__init__.py": "",
+            f"{prefix}agents/hello.py": HELLO_AGENT}
+
+
+def test_uploaded_zip_is_reviewed_before_anything_is_installed(home, tmp_path):
+    from tgagent import audit, packages
+    z = _zip(tmp_path / "hello.zip", _pkg_files())
+    pv = packages.inspect(z)
+    assert [p["id"] for p in pv["packages"]] == ["hello-notes"] and not pv["packages"][0]["errors"]
+    assert pv["sha256"] == hashlib.sha256(z.read_bytes()).hexdigest()
+    assert packages.installed() == {}                      # reviewing installs nothing
+    packages.install_staged(pv["token"], ["hello-notes"])
+    assert "hello" in packages.agents_meta() and packages.load_agent("hello").needs == ["notes"]
+    assert packages.install_info("hello-notes")["sha256"] == pv["sha256"]
+    assert audit.tail(1)[0]["event"] == "package_installed"
+    with pytest.raises(packages.PackageError):             # a staged upload is used once
+        packages.install_staged(pv["token"], ["hello-notes"])
+    # an older version doesn't replace a newer one; a newer one does
+    old = packages.inspect(_zip(tmp_path / "old.zip", _pkg_files(version="0.0.9")))
+    assert any("older" in e for e in old["packages"][0]["errors"])
+    new = packages.install_from(_zip(tmp_path / "new.zip", _pkg_files(version="0.2.0")))
+    assert new[0]["version"] == "0.2.0" and packages.install_info("hello-notes")["replaced"] == "0.1.0"
+
+
+def test_bad_uploads_are_refused(home, tmp_path):
+    from tgagent import packages
+    (tmp_path / "x.zip").write_bytes(b"not a zip")
+    with pytest.raises(packages.PackageError, match="zip"):
+        packages.inspect(tmp_path / "x.zip")
+    with pytest.raises(packages.PackageError, match="package.json"):
+        packages.inspect(_zip(tmp_path / "empty.zip", {"readme.txt": "hi"}))
+    with pytest.raises(packages.PackageError, match="Unsafe"):
+        packages.inspect(_zip(tmp_path / "evil.zip", {**_pkg_files(), "../../outside.py": "x"}))
+    pv = packages.inspect(_zip(tmp_path / "escape.zip", _pkg_files(entry="../../tgagent/evil.py")))
+    assert any("isn't in the package" in e for e in pv["packages"][0]["errors"])
+    with pytest.raises(packages.PackageError):
+        packages.install_staged(pv["token"], ["hello-notes"])
+    packages.install_from(_zip(tmp_path / "a.zip", _pkg_files()))
+    clash = packages.inspect(_zip(tmp_path / "b.zip", _pkg_files(pid="other-notes")))   # same agent id "hello"
+    assert any("already used" in e for e in clash["packages"][0]["errors"])
+    with pytest.raises(packages.PackageError):
+        packages.install_staged("../../etc", ["x"])
+
+
+def test_a_whole_repository_zip_offers_each_package(home, tmp_path):
+    from tgagent import packages
+    files = {**_pkg_files("teckgrow-agents-main/packages/hello-notes/"),
+             **_pkg_files("teckgrow-agents-main/packages/more-notes/", pid="more-notes", agent="more")}
+    pv = packages.inspect(_zip(tmp_path / "repo.zip", files))
+    assert sorted(p["id"] for p in pv["packages"]) == ["hello-notes", "more-notes"]
+    packages.install_staged(pv["token"], ["more-notes"])
+    assert list(packages.installed()) == ["more-notes"]
+
+
+def test_upload_endpoint_returns_a_review(home, tmp_path):
+    import http.client
+    from http.server import ThreadingHTTPServer
+    from tgagent.ui import server
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    body = _zip(tmp_path / "hello.zip", _pkg_files()).read_bytes()
+
+    def post(data, headers):
+        c = http.client.HTTPConnection("127.0.0.1", httpd.server_port)
+        c.request("POST", "/api/agents/upload", body=data, headers=headers)
+        r = c.getresponse()
+        return r.status, json.loads(r.read())
+
+    assert post(body, {})[0] == 403                               # needs the session cookie
+    cookie = {"Cookie": f"tg={server.TOKEN}", "X-Filename": "hello%20notes.zip"}
+    st, pv = post(body, cookie)
+    assert st == 200 and pv["file"] == "hello notes.zip" and pv["packages"][0]["id"] == "hello-notes"
+    st, err = post(b"junk", cookie)
+    assert st == 400 and "zip" in err["error"]
+    httpd.shutdown()
+
+
+# ---- routines and the chat ----------------------------------------------------------------------
+def test_routine_schedules():
+    from datetime import datetime
+    from tgagent import routines
+    now = datetime(2026, 12, 24, 10, 0)                  # a Thursday
+    assert routines.next_run({"every": "day", "at": "09:00"}, now) == datetime(2026, 12, 25, 9, 0)
+    assert routines.next_run({"every": "day", "at": "11:30"}, now) == datetime(2026, 12, 24, 11, 30)
+    assert routines.next_run({"every": "week", "at": "09:00", "weekday": 0}, now) == datetime(2026, 12, 28, 9, 0)
+    assert routines.next_run({"every": "week", "at": "11:00", "weekday": 3}, now) == datetime(2026, 12, 24, 11, 0)
+    assert routines.next_run({"every": "week", "at": "09:00", "weekday": 3}, now) == datetime(2026, 12, 31, 9, 0)
+    assert routines.next_run({"every": "month", "at": "08:00", "day": 1}, now) == datetime(2027, 1, 1, 8, 0)
+    feb = routines.next_run({"every": "month", "at": "08:00", "day": 31}, datetime(2027, 2, 1))
+    assert feb == datetime(2027, 2, 28, 8, 0)            # the last day when the month is shorter
+    assert routines.describe({"every": "week", "at": "09:00", "weekday": 0}) == "Every Monday at 09:00"
+
+
+def test_routines_refuse_actions_and_put_answers_in_the_chat(home):
+    from datetime import datetime, timedelta
+    from tgagent import authority, chat, routines
+    t0 = datetime(2026, 12, 24, 10, 0)
+    with pytest.raises(routines.RoutineError, match=authority.PHRASE):
+        routines.add("", "Sell 100 Infosys shares", every="day", at="09:00", now=t0)
+    with pytest.raises(routines.RoutineError):
+        routines.add("", "How much did I spend?", every="day", at="9am", now=t0)
+    r = routines.add("Weekly spend", "How much did I spend last week?", every="week", at="09:00", weekday=0, now=t0)
+    assert r["next_run"] == "2026-12-28T09:00" and routines.due(t0) == []
+    asked = []
+
+    def fake_answer(q, agent_id=None):
+        asked.append((q, agent_id))
+        return {"status": "answered", "answer": "₹4,210", "agent": "cashflow", "agent_name": "Cash flow", "route": {}}
+
+    on_time = datetime(2026, 12, 28, 9, 0, 20)
+    [item] = routines.run_due(on_time, answer=fake_answer)
+    assert asked == [("How much did I spend last week?", None)] and item["late"] is False
+    assert chat.history()[-1]["kind"] == "routine" and chat.history()[-1]["routine"]["name"] == "Weekly spend"
+    assert routines.get(r["id"])["next_run"] == "2027-01-04T09:00"
+    # closed for three weeks: it runs once, marked late, not three times
+    late = datetime(2027, 1, 25, 18, 0)
+    assert len(routines.run_due(late, answer=fake_answer)) == 1 and chat.history()[-1]["late"] is True
+    assert routines.get(r["id"])["next_run"] == "2027-02-01T09:00"
+    routines.update(r["id"], enabled=False, now=late)
+    assert routines.due(late + timedelta(days=30)) == []
+    routines.remove(r["id"])
+    assert routines.all_routines() == []
+
+
+def test_chat_is_encrypted_and_can_be_cleared(home):
+    from tgagent import chat
+    it = chat.add("ask", "What is Meera's balance?", {"status": "ready_to_send", "pending_id": "p1"})
+    assert b"Meera" not in (home.DATA / "chat.enc").read_bytes()
+    assert chat.find_pending("p1")["id"] == it["id"]
+    chat.update(it["id"], sent={"status": "answered_by_large_model", "answer": "ok"})
+    assert chat.history()[0]["sent"]["answer"] == "ok"
+    chat.clear()
+    assert chat.history() == []
+
+
+def test_model_server_moves_off_a_taken_port(home):
+    import socket
+    from tgagent import runtime
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        assert runtime._port_taken(s.getsockname()[1])
+        free = runtime._free_port()
+        assert free != s.getsockname()[1] and not runtime._port_taken(free)

@@ -13,7 +13,6 @@ dependencies = [
 
 [project.optional-dependencies]
 cloud = ["anthropic>=1.0"]
-finance = ["pypdf>=5"]
 dev = ["pytest>=8"]
 
 [project.scripts]

@@ -38,4 +38,4 @@ def refuse_call(detail: str) -> str:
 
 
 def expired_consent(label: str, expires: str) -> str:
-    return f"{PHRASE} Your consent for {label} ended on {expires}, so I can't use it. Renew it on the Sources step."
+    return f"{PHRASE} Your consent for {label} ended on {expires}, so I can't use it. Renew it on the agent's page, under Agents."

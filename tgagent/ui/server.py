@@ -1,4 +1,5 @@
-"""The setup and question page, served on 127.0.0.1 only.
+"""TeckGrow Agents in your browser, served on 127.0.0.1 only: setup, then the chat, your agents
+and your routines. A scheduler thread runs routines while this server is up.
 
 Opening the page needs a one-time token in the URL, which the server swaps for a
 same-site cookie. Every API call must carry that cookie and a Host header naming this
@@ -13,20 +14,23 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import uuid
 import webbrowser
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import (__version__, audit, connections, corrections, hardware, mcp_link, packages, paths, pipeline, plan,
-               runtime, selftest, slm, snapshot)
+from .. import (__version__, audit, chat, connections, corrections, hardware, mcp_link, packages, paths, pipeline,
+               plan, routines, runtime, selftest, slm, snapshot)
 from ..artifacts import MODELS, RUNTIMES
 
 STATIC = Path(__file__).resolve().parent / "static"
 TOKEN = secrets.token_urlsafe(24)
 JOBS: dict[str, dict] = {}
+AGENTS_PAGE = "https://github.com/sudeepsjain/teckgrow-agents"   # where packages are published
 LOCK = threading.Lock()          # one model-heavy job at a time
 
 
@@ -79,8 +83,8 @@ def do_selftest(report):
     return selftest.run(report)
 
 
-def do_package_install(pid, report):
-    return packages.install(pid, report)
+def do_package_install(token, ids, report):
+    return packages.install_staged(token, ids, report)
 
 
 def do_samples(pid, report):
@@ -94,12 +98,57 @@ def do_refresh(conn_id, options, report):
 
 def do_ask(question, agent_id, report):
     report("The small model is reading your question…")
-    return pipeline.answer(question, agent_id=agent_id or None)
+    return chat.add("ask", question, pipeline.answer(question, agent_id=agent_id or None), agent_choice=agent_id)
 
 
 def do_send(pending_id, report):
     report("Sending the masked request…")
-    return pipeline.send(pending_id)
+    res = pipeline.send(pending_id)
+    item = chat.find_pending(pending_id)
+    if item and res.get("status") != "error":
+        chat.update(item["id"], sent=res)
+    return res
+
+
+def do_routine(rid, report):
+    report("Running the routine…")
+    return routines.run(rid)
+
+
+def _ensure_model():
+    cfg = paths.load()
+    if not runtime.is_running(cfg):
+        slm.reset_endpoint()
+        runtime.start()
+
+
+def setup_done(cfg: dict | None = None) -> bool:
+    """Installed and self-tested on the setup in use. The chat opens after this."""
+    cfg = cfg or paths.load()
+    p, st = cfg.get("plan"), selftest.last()
+    if not (p and runtime.find_exe(p["runtime"]) and (p["runtime"] == "flm" or runtime.model_path(p["model"]).exists())):
+        return False
+    return bool(st and st.get("plan") and st["plan"].get("processor") == p["processor"]
+                and st["plan"].get("model") == p["model"] and st.get("verdict") != "fail")
+
+
+SCHED = {"checked": None, "error": None}
+
+
+def scheduler(stop: threading.Event, every: float = 30) -> None:
+    """Runs due routines while the server is up. A missed run (the tool was closed) runs once, late."""
+    while not stop.wait(every):
+        try:
+            SCHED["checked"] = datetime.now().isoformat(timespec="seconds")
+            if not routines.due() or not setup_done():
+                continue
+            with LOCK:
+                _ensure_model()
+                routines.run_due()
+            SCHED["error"] = None
+        except Exception as e:
+            SCHED["error"] = str(e)
+            (paths.HOME / "ui-errors.log").open("a", encoding="utf-8").write(traceback.format_exc() + "\n")
 
 
 def pick_folder() -> str:
@@ -118,27 +167,32 @@ def pick_folder() -> str:
 def state() -> dict:
     cfg = paths.load()
     p = cfg.get("plan")
-    extra = {}
-    try:
-        cat = packages.catalogue().get("packages", [])
-    except Exception as e:
-        cat, extra["catalogue_error"] = [], str(e)
     have = packages.installed()
-    for e in cat:
-        e.pop("_base", None)
-        e["installed"] = e["id"] in have
-        e["installed_version"] = have.get(e["id"], {}).get("version")
-        e["has_sample"] = bool((have.get(e["id"]) or {}).get("sample"))
     ready = {a.ctx.agent_id for a in pipeline.ready_agents()} if have else set()
-    agents = []
-    for aid, m in packages.agents_meta().items():
-        a = packages.load_agent(aid)
-        agents.append({"id": aid, "name": m["name"], "package": m["package"], "needs": m["needs"],
-                       "description": m["description"], "examples": a.examples, "ready": aid in ready,
-                       "snapshot": snapshot.status(aid, pipeline.raw_records(a)) if aid in ready else None})
     conns = connections.all_connections()
     for c in conns:
         c["live"] = connections.consent_live(c)
+    conn_meta = packages.connectors()
+    st = selftest.last() or {}
+    agents = []
+    for aid, m in packages.agents_meta().items():
+        a = packages.load_agent(aid)
+        needs = set(m["needs"]) - {"identifiers"}
+        feeds = [c["id"] for c in conns if needs & set((conn_meta.get(c["connector"]) or {}).get("provides", []))]
+        agents.append({"id": aid, "name": m["name"], "package": m["package"], "needs": m["needs"],
+                       "description": m["description"], "examples": a.examples, "ready": aid in ready,
+                       "large_model": m["large_model"], "sources": feeds,
+                       "connectors": [cid for cid, cm in conn_meta.items() if needs & set(cm["provides"])],
+                       "selftested": aid in (st.get("agents") or {}),
+                       "snapshot": snapshot.status(aid, pipeline.raw_records(a)) if aid in ready else None})
+    pkgs = [{"id": pid, "name": m["name"], "version": m["version"], "author": m.get("author"),
+             "description": m["description"], "agents": [a["id"] for a in m.get("agents", [])],
+             "connectors": m.get("connectors", []), "permissions": m.get("permissions", {}),
+             "has_sample": bool(m.get("sample")), "sample_note": (m.get("sample") or {}).get("note", ""),
+             "installed": packages.install_info(pid)} for pid, m in have.items()]
+    rts = routines.all_routines()
+    for r in rts:
+        r["schedule"] = routines.describe(r)
     out = {
         "version": __version__, "home": str(paths.HOME), "hardware": cfg.get("hardware"), "plan": p,
         "options": plan.options(cfg["hardware"]) if cfg.get("hardware") else [],
@@ -148,13 +202,16 @@ def state() -> dict:
         "model_installed": bool(p and (p["runtime"] == "flm" or runtime.model_path(p["model"]).exists())),
         "running": bool(p) and runtime.is_running(cfg),
         "selftest": selftest.last(),
-        "catalogue": cat,
-        "connectors": packages.connectors(),
+        "setup_done": setup_done(cfg),
+        "packages": pkgs,
+        "connectors": conn_meta,
         "sources": conns,
         "agents": agents,
+        "routines": rts,
+        "scheduler": SCHED,
         "expiry_days": list(connections.EXPIRY_DAYS),
         "large_model": cfg["large_model"],
-        **extra,
+        "agents_page": AGENTS_PAGE,
     }
     if p:
         out["runtime_name"] = RUNTIMES[p["runtime"]]["name"]
@@ -224,9 +281,34 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(j or {"status": "error", "error": "unknown job"})
         return self._json({"error": "not found"}, 404)
 
+    def _upload(self):
+        """A package zip, sent as the raw request body. Unpacked into staging only; nothing runs."""
+        n = int(self.headers.get("Content-Length") or 0)
+        if not 0 < n <= packages.MAX_UPLOAD:
+            return self._json({"error": f"Choose a .zip file under {packages.MAX_UPLOAD // 2**20} MB."}, 413)
+        name = Path(unquote(self.headers.get("X-Filename") or "package.zip")).name[:120]
+        tmp = paths.HOME / "staging" / f"upload-{uuid.uuid4().hex}.zip"
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with tmp.open("wb") as f:
+                left = n
+                while left:
+                    chunk = self.rfile.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    left -= len(chunk)
+            return self._json(packages.inspect(tmp, name=name))
+        except packages.PackageError as e:
+            return self._json({"error": str(e)}, 400)
+        finally:
+            tmp.unlink(missing_ok=True)
+
     def do_POST(self):
         if not self._authed():
             return self._json({"error": "not authorised"}, 403)
+        if urlparse(self.path).path == "/api/agents/upload":
+            return self._upload()
         n = int(self.headers.get("Content-Length") or 0)
         if n > 1_000_000:
             return self._json({"error": "too large"}, 413)
@@ -259,8 +341,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"stopped": runtime.stop()})
             if p == "/api/selftest":
                 return self._json({"job": job(do_selftest)})
-            if p == "/api/packages/install":
-                return self._json({"job": job(do_package_install, aid)})
+            if p == "/api/agents/install":
+                ids = [str(x) for x in body.get("ids") or []]
+                return self._json({"job": job(do_package_install, body.get("token", ""), ids, exclusive=False)})
+            if p == "/api/agents/discard":
+                packages.discard(body.get("token", ""))
+                return self._json({"ok": True})
             if p == "/api/packages/remove":
                 packages.remove(aid, delete_data=bool(body.get("delete_data")))
                 return self._json({"removed": aid})
@@ -316,14 +402,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"job": job(do_ask, q, body.get("agent") or "")})
             if p == "/api/send":
                 return self._json({"job": job(do_send, body.get("pending_id", ""), exclusive=False)})
+            if p == "/api/chat":
+                return self._json({"items": chat.history()})
+            if p == "/api/chat/clear":
+                chat.clear()
+                audit.log("chat_cleared")
+                return self._json({"ok": True})
+            if p == "/api/routines/add":
+                return self._json(routines.add(body.get("name", ""), body.get("question", ""), body.get("agent", ""),
+                                               body.get("every", "week"), body.get("at", "09:00"),
+                                               body.get("weekday", 0), body.get("day", 1)))
+            if p == "/api/routines/update":
+                changes = {k: body[k] for k in ("enabled", "name", "question", "agent", "every", "at", "weekday", "day")
+                           if k in body}
+                return self._json(routines.update(aid, **changes))
+            if p == "/api/routines/remove":
+                routines.remove(aid)
+                return self._json({"ok": True})
+            if p == "/api/routines/run":
+                return self._json({"job": job(do_routine, aid)})
             if p == "/api/settings":
                 lm = paths.load()["large_model"]
                 if "large_model_enabled" in body:
                     lm["enabled"] = bool(body["large_model_enabled"])
                 paths.update(large_model=lm)
                 return self._json({"large_model": lm})
-        except (packages.PackageError, connections.ConnectionError_, mcp_link.NotAllowed, FileNotFoundError,
-                RuntimeError, ValueError) as e:
+        except (packages.PackageError, connections.ConnectionError_, mcp_link.NotAllowed, routines.RoutineError,
+                FileNotFoundError, RuntimeError, ValueError) as e:
             return self._json({"error": str(e)}, 400)
         return self._json({"error": "not found"}, 404)
 
@@ -333,9 +438,17 @@ def serve(port: int = 0, open_browser: bool = True) -> None:
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{httpd.server_port}/?t={TOKEN}"
     print(f"TeckGrow Local Agents is running at:\n  {url}\nKeep this window open. Press Ctrl+C to stop.")
+    stop = threading.Event()
+    threading.Thread(target=scheduler, args=(stop,), daemon=True).start()
+    cfg = paths.load()
+    if setup_done(cfg) and not runtime.is_running(cfg):
+        print("Starting the model…")
+        job(do_start)
     if open_browser:
         webbrowser.open(url)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nStopped.")
+    finally:
+        stop.set()

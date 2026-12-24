@@ -1,9 +1,10 @@
-"""Command line: `tgagent <command>`. Run `tgagent ui` for the guided setup page."""
+"""Command line: `tgagent <command>`. Run `tgagent ui` to open TeckGrow Agents in your browser."""
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from . import __version__, paths
 
@@ -24,6 +25,16 @@ def _report(msg, frac=None):
 
 def main(argv=None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
+    from .packages import PackageError
+    from .routines import RoutineError
+    try:
+        return _main(argv)
+    except (PackageError, RoutineError) as e:     # expected refusals: a plain message, not a traceback
+        print(e)
+        return 1
+
+
+def _main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="tgagent", description="Private agents with a small model on your own machine.")
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -37,10 +48,23 @@ def main(argv=None) -> int:
     sub.add_parser("stop", help="stop the model server this tool started")
     sub.add_parser("status", help="show the setup and whether the model is running")
     sub.add_parser("selftest", help="test the model and installed agents on this machine")
-    pk = sub.add_parser("packages", help="list, install or remove packages (connectors and agents)")
-    pk.add_argument("action", choices=["list", "install", "remove", "sample"])
+    ad = sub.add_parser("add", help="add an agent package from a .zip you downloaded (or a folder)")
+    ad.add_argument("path")
+    ad.add_argument("--yes", action="store_true", help="install without the prompt")
+    pk = sub.add_parser("packages", help="list or remove installed packages, or add their sample data")
+    pk.add_argument("action", choices=["list", "remove", "sample"])
     pk.add_argument("id", nargs="?")
     pk.add_argument("--delete-data", action="store_true")
+    ro = sub.add_parser("routines", help="questions asked on a schedule; answers appear in the chat")
+    ro.add_argument("action", choices=["list", "add", "remove", "pause", "resume", "run", "run-due"])
+    ro.add_argument("id", nargs="?", help="a routine id (remove, pause, resume, run)")
+    ro.add_argument("--question")
+    ro.add_argument("--name")
+    ro.add_argument("--agent", default="", help="ask one agent; leave out to let the orchestrator choose")
+    ro.add_argument("--every", choices=["day", "week", "month"], default="week")
+    ro.add_argument("--at", default="09:00", help="time as HH:MM")
+    ro.add_argument("--weekday", type=int, default=0, help="0 = Monday … 6 = Sunday (weekly)")
+    ro.add_argument("--day", type=int, default=1, help="day of the month (monthly)")
     so = sub.add_parser("sources", help="your sources and their consents")
     so.add_argument("action", choices=["list", "connectors", "add", "refresh", "renew", "revoke"])
     so.add_argument("id", nargs="?", help="a connector id (add) or a source id")
@@ -66,9 +90,8 @@ def main(argv=None) -> int:
     co.add_argument("--undo", action="store_true", help="remove your correction")
     au = sub.add_parser("audit", help="show the recent history of access, routing and sending")
     au.add_argument("-n", type=int, default=30)
-    c = sub.add_parser("config", help="show or change settings")
-    c.add_argument("--catalogue", help="path or https URL of the agent catalogue")
-    u = sub.add_parser("ui", help="open the guided setup page in your browser")
+    sub.add_parser("config", help="show the settings")
+    u = sub.add_parser("ui", help="open TeckGrow Agents in your browser")
     u.add_argument("--port", type=int, default=0)
     u.add_argument("--no-browser", action="store_true")
     args = ap.parse_args(argv)
@@ -116,29 +139,88 @@ def main(argv=None) -> int:
             print(f"  [{c['result'].upper():4}] {c['name']}: {c['detail']}")
         print(f"Verdict: {r['verdict']} ({r['seconds']} s)")
         return 0 if r["verdict"] != "fail" else 2
+    elif args.cmd == "add":
+        from . import packages
+        preview = packages.inspect(Path(args.path))
+        print(f"{preview['file']}" + (f"  sha256 {preview['sha256']}" if preview["sha256"] else "  (a folder)"))
+        ok = []
+        for p in preview["packages"]:
+            print(f"\n{p['name']} {p.get('version', '')} by {p.get('author') or 'unknown'}"
+                  + (f"  (replaces {p['installed_version']})" if p.get("installed_version") else ""))
+            for a in p.get("agents", []):
+                print(f"  agent      {a['name']}: reads {', '.join(t for t in a['needs'] if t != 'identifiers')}")
+            for c in p.get("connectors", []):
+                net = f"internet: {', '.join(c['mcp']['hosts'])}, read-only tools" if c.get("kind") == "mcp" else "internet: none"
+                print(f"  connector  {c['name']}: brings in {', '.join(t for t in c['provides'] if t != 'identifiers')}; {net}")
+            if p.get("permissions"):
+                print(f"  large model: {p['permissions'].get('large_model')}")
+            for e in p["errors"]:
+                print(f"  PROBLEM: {e}")
+            if not p["errors"]:
+                ok.append(p["id"])
+        if not ok:
+            packages.discard(preview["token"])
+            print("\nNothing can be installed from this file.")
+            return 1
+        print("\nA package's code runs on this computer with your permissions. Add it only if you trust where it came from.")
+        if not args.yes and input(f"Install {', '.join(ok)}? [y/N] ").strip().lower() != "y":
+            packages.discard(preview["token"])
+            print("Nothing was installed.")
+            return 1
+        for m in packages.install_staged(preview["token"], ok, _report):
+            print(f"Installed {m['name']} {m['version']}.")
+        print("Try it with `tgagent packages sample <id>`, or add your own sources with `tgagent sources add`.")
     elif args.cmd == "packages":
         from . import connections, packages
         if args.action == "list":
-            have = packages.installed()
-            for e in packages.catalogue().get("packages", []):
-                mark = f"installed {have[e['id']]['version']}" if e["id"] in have else "available"
-                print(f"  {e['id']:<16} {e['version']:<8} {mark:<18} {e['name']}")
-                for c in e.get("connectors", []):
+            for pid, m in packages.installed().items():
+                info = packages.install_info(pid)
+                print(f"  {pid:<16} {m['version']:<8} {m['name']}  (added {info.get('installed_at', '?')[:10]})")
+                for c in m.get("connectors", []):
                     print(f"      connector {c['id']:<22} {c['kind']:<7} provides {', '.join(c['provides'])}")
-                for a in e.get("agents", []):
+                for a in m.get("agents", []):
                     print(f"      agent     {a['id']:<22} needs {', '.join(a['needs'])}")
+            if not packages.installed():
+                print("No packages yet. Download one from the TeckGrow agents page, then `tgagent add <file.zip>`.")
         elif not args.id:
             print("Give a package id.")
             return 1
-        elif args.action == "install":
-            m = packages.install(args.id, _report)
-            print(f"Installed {m['name']} {m['version']}. Add a source with `tgagent sources add <connector> --path <folder>`.")
         elif args.action == "remove":
             packages.remove(args.id, delete_data=args.delete_data)
             print("Removed, with the sources that used its connectors.")
         elif args.action == "sample":
             for r in connections.add_samples(args.id, _report):
                 print(f"  {r['result']:<8} {r['message']}")
+    elif args.cmd == "routines":
+        from . import routines
+        if args.action == "list":
+            for r in routines.all_routines():
+                state = "on " if r["enabled"] else "off"
+                print(f"  {r['id']}  {state}  {routines.describe(r):<34} next {r['next_run']}  "
+                      f"[{r['agent'] or 'any agent'}] {r['question']}")
+            if not routines.all_routines():
+                print("No routines yet.")
+        elif args.action == "add":
+            r = routines.add(args.name or "", args.question or "", args.agent, args.every, args.at, args.weekday, args.day)
+            print(f"Added {r['id']}: {routines.describe(r)}, next {r['next_run']}. Answers appear in the chat.")
+        elif args.action == "run-due":
+            from . import runtime
+            if routines.due() and not runtime.is_running(paths.load()):
+                runtime.start()
+            for item in routines.run_due():
+                print(f"  {item['routine']['name']}: {item['result'].get('status')}")
+        elif not args.id:
+            print("Give a routine id (see `tgagent routines list`).")
+            return 1
+        elif args.action == "remove":
+            routines.remove(args.id)
+            print("Removed.")
+        elif args.action in ("pause", "resume"):
+            r = routines.update(args.id, enabled=args.action == "resume")
+            print(f"{'Resumed' if r['enabled'] else 'Paused'}: {routines.describe(r)}.")
+        elif args.action == "run":
+            item = routines.run(args.id)
+            print(item["result"].get("answer", ""))
     elif args.cmd == "sources":
         from . import connections, packages
         if args.action == "connectors":
@@ -209,7 +291,7 @@ def main(argv=None) -> int:
         if r.get("masked_question"):
             print("\nWould send (masked):\n" + r["masked_question"] + "\n\n" + r["masked_context"])
             print(f"\nNothing was sent. The exact request is saved in {r.get('outbox')}. "
-                  "To send it, use the setup page (tgagent ui).")
+                  "To send it, open the chat (tgagent ui).")
     elif args.cmd == "data":
         from . import pipeline
         v = pipeline.snapshot_view(args.agent)          # build (and show) the data before confirming it
@@ -252,8 +334,6 @@ def main(argv=None) -> int:
         for e in audit.tail(args.n):
             print(json.dumps(e, ensure_ascii=False))
     elif args.cmd == "config":
-        if args.catalogue:
-            paths.update(catalogue=args.catalogue)
         cfg = paths.load()
         cfg.pop("api_key", None)
         _print(cfg)

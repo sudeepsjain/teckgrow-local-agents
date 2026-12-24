@@ -7,9 +7,12 @@ Everything stays under one folder in the user's profile (override with TGAGENT_H
       runtimes/          llama.cpp and FastFlowLM, as downloaded
       models/            model files (.gguf)
       packages/<id>/     installed packages: their connectors and agents
+      staging/           a package you've uploaded but not installed yet (cleared after 2 hours)
       connections.json   your sources: where each one reads from, and its consent
       data/records/      records from each source, encrypted, one file per source
       data/agents/<id>/  each agent's own derived data and outbox, encrypted
+      data/chat.enc      the chat, including routine results, encrypted
+      data/routines.enc  your routines, encrypted
       audit.jsonl        every consent, fetch, revocation, routing decision and send
       oauth/             sign-in tokens for MCP servers, encrypted
       keys/              the store key, protected with Windows DPAPI
@@ -43,7 +46,6 @@ DEFAULTS = {
     "server_pid": None,
     "api_key": None,              # llama-server requires it, so other programs can't use the model
     "large_model": {"enabled": False, "model": "claude-opus-5-5"},
-    "catalogue": None,            # URL or path; None means the catalogue.json shipped with the tool
 }
 
 
