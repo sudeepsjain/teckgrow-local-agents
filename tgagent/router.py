@@ -48,7 +48,9 @@ def _system(agents: list) -> str:
     lines += [
         "topic: the agent and topic that best fit, from the list above.",
         "All arithmetic, counting and look-ups are done by tested code, so needing a calculation (totals, "
-        "averages, counts, percentages) does not make a question hard.",
+        "averages, counts, percentages) or an analysis of transactions does not make a question hard. Agents also "
+        "have rules and limits built in (tax rules, rules of thumb): applying them to the user's data, such as the "
+        "tax on a sale or cover compared with a rule of thumb, is routine too.",
         "kind=routine: the answer is a fact or summary of the user's own data. Checking whether something "
         "happened, or finding, counting or ranking items, is routine.",
         "kind=hard: the question asks for a judgement, recommendation, plan, trade-off or decision (should I, can I "

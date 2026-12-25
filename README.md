@@ -37,10 +37,10 @@ the rename) and the Start-menu entry.
 ```
  sources                    connectors                records            agents             you
  ─────────                  ──────────                ───────            ──────             ───
- a folder you choose  ──►  bank statements (CSV) ─┐
- a folder you choose  ──►  CAS (PDF)             ─┼─► transactions  ─► Cash flow and goals ─┐
- Zerodha's MCP server ──►  Kite (MCP, read-only) ─┼─► holdings      ─► Portfolio           ─┼─► orchestrator ─► answer
- a folder you choose  ──►  film diary (CSV)      ─┘   films, …      ─► Movie notes         ─┘   (small model)
+ a folder you choose  ──►  bank statements (CSV) ─┐                   ─► Portfolio           ─┐
+ a folder you choose  ──►  CAS (PDF)             ─┼─► transactions  ─► Cash flow and goals ─┤
+ Zerodha's MCP server ──►  Kite (MCP, read-only) ─┼─► holdings      ─► Bills               ─┼─► orchestrator ─► answer
+ a folder you choose  ──►  policies (CSV)        ─┘   policies, …   ─► Insurance, Tax      ─┘   (small model)
                               each behind a consent: sees · can do · until · revoke
 ```
 
@@ -94,7 +94,7 @@ models only see records that were already fetched.
 
 | Page | What you do there | Command |
 |---|---|---|
-| Chat | Ask anything. The orchestrator sends it to the right agent, or choose one (or start with `@movies`). Routine questions are answered on the machine; hard ones show the exact masked request and wait for you to send it; requests to act are refused. Routine results appear here too. The chat is kept encrypted, and you can clear it. | `tgagent ask "What is my net worth?"` |
+| Chat | Ask anything. The orchestrator sends it to the right agent, or choose one (or start with `@bills`). Routine questions are answered on the machine; hard ones go, masked, to the large model you chose in Setup, if sending is on; requests to act are refused. Routine results appear here too. The chat is kept encrypted, and you can clear it. | `tgagent ask "What is my net worth?"` |
 | Agents | **Add an agent** from a downloaded zip: review, then install. Open an agent to try its sample data, add sources (each with its consent), and check and confirm its data. Remove a package. | `tgagent add finance-india-0.2.0.zip`, `tgagent packages sample finance-india`, `tgagent sources add bank-statements --path D:\Statements`, `tgagent data cashflow`, `tgagent correct cashflow 4701e17d --set category=dining` |
 | Routines | A question on a schedule: every day, week or month at a time you choose, asking one agent or any. Run now, pause, delete. | `tgagent routines add --question "What did I spend this month?" --every month --day 31 --at 20:00` |
 | Activity | Every consent, read, routing decision, routine, package added or removed, and sent request. Counts only, never the data. | `tgagent audit` |
@@ -109,14 +109,18 @@ schedule `tgagent routines run-due` with Windows Task Scheduler.
 ## Agents
 
 Agents are in their own repository, [teckgrow-agents](https://github.com/sudeepsjain/teckgrow-agents),
-with their release zips, their SHA-256s, and a guide to writing your own. Two are published with 0.2:
+with their release zips, their SHA-256s, and a guide to writing your own. One package is published:
 
-- **Personal finance (India)**. Two agents: Portfolio (net worth, allocation, holdings,
-  concentration, balances) and Cash flow and goals (spending, SIP checks, emergency money, goals).
-  Five connectors: bank statement CSVs, the CAS PDF, a broker holdings CSV, Zerodha Kite through its
-  official MCP server, and assets you type in.
-- **Movie notes**. A film-diary connector and agent: a small example showing that agents aren't
-  tied to finance.
+- **Personal finance (India)**, five agents:
+  - **Portfolio**: net worth, allocation, holdings, concentration, balances.
+  - **Cash flow and goals**: spending, SIP checks, emergency money, goals.
+  - **Bills and subscriptions**: regular payments found in your statements, what's due next, what
+    went up, what was missed.
+  - **Insurance**: your policies, renewals, premiums paid, and whether cover looks enough.
+  - **Tax (India)**: 80C and 80D so far this financial year, and capital gains if you sold.
+
+  Six connectors: bank statement CSVs, the CAS PDF, a broker holdings CSV, Zerodha Kite through its
+  official MCP server, insurance policies, and assets you type in.
 
 ### Adding a package
 

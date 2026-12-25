@@ -127,8 +127,7 @@ def _install_all():
     from tgagent import packages
     if not AGENTS.is_dir():
         pytest.skip("the teckgrow-agents repository isn't next to this one (or set TG_AGENTS_DIR)")
-    for pid in ("finance-india", "movie-notes"):
-        packages.install_from(AGENTS / pid, skip_requirements=True)
+    packages.install_from(AGENTS / "finance-india", skip_requirements=True)
     return packages
 
 
@@ -159,7 +158,7 @@ def test_manifest_validation():
 
 def test_install_and_load(home):
     packages = _install_all()
-    assert set(packages.agents_meta()) == {"portfolio", "cashflow", "movies"}
+    assert set(packages.agents_meta()) == {"portfolio", "cashflow", "bills", "insurance", "tax"}
     assert "zerodha-kite-mcp" in packages.connectors()
     a = packages.load_agent("portfolio")
     assert a.intents and a.needs == ["holdings", "accounts", "assets", "liabilities", "profile"]
@@ -176,10 +175,11 @@ def test_agents_get_only_declared_types_from_live_consents(home):
     from tgagent import connections, pipeline, records
     packages = _install_all()
     _sample_sources("finance-india")
-    _sample_sources("movie-notes")
     port = packages.load_agent("portfolio")
     data, prov = pipeline.agent_data(port)
-    assert not data.get("transactions") and "films" not in data      # least privilege: never given them
+    assert not data.get("transactions") and "policies" not in data   # least privilege: never given them
+    ins, _ = pipeline.agent_data(packages.load_agent("insurance"))
+    assert ins["policies"] and not ins.get("holdings") and not ins.get("accounts")
     assert data["holdings"] and all(h.get("source") for h in data["holdings"])
     assert {s["source"] for s in prov["sources"]} >= {"Sample cas-pdf", "Sample broker-holdings-csv"}
     nw = port.facts("net_worth", "", data)
@@ -221,16 +221,20 @@ def test_data_dates_pass_the_leak_check(home):
     assert masking.leak_check(a.masked_context(data, v, "") + "\n" + line, v, a.leak_extra) == []
 
 
-def test_movie_facts_without_model(home):
+def test_new_agents_answer_from_live_sources_without_model(home):
     from tgagent import pipeline
     packages = _install_all()
-    _sample_sources("movie-notes")
-    a = packages.load_agent("movies")
-    data, prov = pipeline.agent_data(a)
-    assert any(f["note_held_back"] for f in data["diary"]), "planted note should be caught"
-    assert a.facts("stats", "How many films did I watch in March?", data)["films_watched"] == 5
-    assert a.facts("rating_lookup", "What did I rate Dune: Part Two?", data)["rating_out_of_5"] == 5
-    assert prov["stale"] == []                  # a diary isn't "out of date"
+    _sample_sources("finance-india")
+    bills = packages.load_agent("bills")
+    data, _ = pipeline.agent_data(bills)
+    assert bills.facts("changes", "", data)["changes"][0]["change_pct"] == 57
+    ins = packages.load_agent("insurance")
+    data, prov = pipeline.agent_data(ins)
+    assert ins.facts("cover_check", "", data)["life_gap"] == 7_820_000
+    assert prov["stale"] == []                  # a policies list isn't "out of date"
+    tax = packages.load_agent("tax")
+    data, _ = pipeline.agent_data(tax)
+    assert tax.facts("deductions_80c", "", data)["section_80c"]["used"] == 91600
 
 
 def test_folder_source_reports_broken_files(home, tmp_path):
@@ -378,8 +382,7 @@ def test_every_agent_builds_its_snapshot(home):
     from tgagent import pipeline
     _install_all()
     _sample_sources("finance-india")
-    _sample_sources("movie-notes")
-    for aid in ("portfolio", "cashflow", "movies"):
+    for aid in ("portfolio", "cashflow", "bills", "insurance", "tax"):
         v = pipeline.snapshot_view(aid)
         assert v["summary"] and v["sections"] and all(sec["rows"] for sec in v["sections"][:1]), aid
         for sec in v["sections"]:
@@ -706,3 +709,10 @@ def test_claude_api_without_credentials_says_what_to_do(home, monkeypatch):
     monkeypatch.setenv("HOME", str(home.HOME)); monkeypatch.setenv("USERPROFILE", str(home.HOME))
     res = providers.get("claude-api").ask("S", "U")
     assert "error" in res and "Claude Code" in res["error"] and "ant auth login" in res["error"]
+
+
+def test_data_dates_skip_sources_without_dates():
+    from tgagent import pipeline
+    prov = {"sources": [{"types": ["policies", "identifiers"], "as_of": "unknown"},
+                        {"types": ["transactions"], "as_of": "2026-11-28"}]}
+    assert pipeline.data_dates(prov) == "transactions as of Nov 2026"

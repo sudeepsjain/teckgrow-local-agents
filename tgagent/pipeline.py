@@ -79,7 +79,7 @@ def data_dates(prov: dict) -> str:
     months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     return "; ".join(sorted({f"{', '.join(t for t in x['types'] if t != 'identifiers')} as of "
                              f"{months[int(x['as_of'][5:7]) - 1]} {x['as_of'][:4]}"
-                             for x in prov["sources"] if x.get("as_of")}))
+                             for x in prov["sources"] if re.match(r"\d{4}-\d\d", x.get("as_of") or "")}))
 
 
 def ready_agents() -> list:
