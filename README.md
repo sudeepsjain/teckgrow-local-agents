@@ -13,8 +13,8 @@ behind the tool's choices.
 Download this repository (**Code → Download ZIP**, then extract it) or clone it:
 
 ```powershell
-git clone https://github.com/sudeepsjain/teckgrow-private-ai.git
-cd teckgrow-private-ai
+git clone https://github.com/sudeepsjain/teckgrow-local-agents.git
+cd teckgrow-local-agents
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
