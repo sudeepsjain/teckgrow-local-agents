@@ -1,8 +1,7 @@
 """What every large-model provider does: take the masked text, return text.
 
 A provider never sees your files, records or the vault that maps tokens back to names. It
-gets one string that the tool built, masked, leak-checked and showed you before you approved
-it. Providers that are agents in their own right (Claude Code, Codex) can normally read
+gets one string that the tool built, masked and leak-checked, and saved in the outbox first. Providers that are agents in their own right (Claude Code, Codex) can normally read
 files and run commands; they are started with every tool turned off, in an empty temporary
 folder, and watched: if one tries to use a tool anyway, it is stopped and its answer discarded.
 """

@@ -11,7 +11,7 @@
         masked = mask(question, context)        # rules first, then the small model
         if leak_check(masked) finds anything:   # stop: nothing is sent
             ...
-        save the exact payload, show it, and send only when the person approves
+        save the exact payload; the chat sends it when sending is on, the CLI asks first
     send(): names restored on the device, and every number in the large model's answer checked against
     the masked facts it was given (or simple arithmetic on them); numbers that can't be checked are marked.
 """
@@ -32,7 +32,7 @@ EXPLAIN_SYSTEM = (
 )
 NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
-PENDING: dict[str, dict] = {}     # hard questions waiting for approval: id -> {vault, file}
+PENDING: dict[str, dict] = {}     # hard questions prepared for sending: id -> {vault, file}
 
 
 def flatten(obj, fmt, prefix: str = "") -> list[str]:

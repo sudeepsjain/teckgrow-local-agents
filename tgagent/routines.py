@@ -7,8 +7,8 @@ It runs exactly as if you had typed it into the chat, and the answer appears the
 What a routine can't do:
   - act. A request to buy, sell or move money is refused when you create the routine, and
     again by the orchestrator if it ever reaches it;
-  - send anything to a large model. A hard question is masked and then waits in the chat
-    for you to read and approve, like any other.
+  - send anything to a large model by itself. A hard question is masked and waits in the chat,
+    where its answer has a button to ask the large model.
 
 Routines run while TeckGrow Agents is open. If it was closed at the scheduled time, the
 routine runs once when you next open it, marked late, rather than once for every time missed.

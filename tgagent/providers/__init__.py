@@ -1,6 +1,6 @@
 """Large-model providers. The masked request goes to the one you choose; nothing else changes.
 
-Masking, the leak check, your approval, restoring names and the number check all happen in
+Masking, the leak check, restoring names and the number check all happen in
 the tool, the same way for every provider.
 """
 from __future__ import annotations

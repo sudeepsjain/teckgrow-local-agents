@@ -1,8 +1,8 @@
 # TeckGrow Local Agents
 
 Private agents that run a small language model on your own Windows PC. Your files stay on the
-machine. A large model is on call only for hard questions, and only sees a masked summary that you
-review and approve first.
+machine. A large model is on call only for hard questions, if you turn it on, and only ever sees a
+masked summary that has passed a leak check.
 
 Version 0.2, Windows 10/11 on x64. Built and tested on an AMD Ryzen AI 9 HX 370 laptop. The
 [TeckGrow blog](https://teckgrow.com/blog/index.html) has the step-by-step guide and the benchmark
@@ -102,7 +102,7 @@ models only see records that were already fetched.
 **Routines** run while TeckGrow Agents is open. If it was closed at the scheduled time, a routine
 runs once when you next open it, marked late. A routine can only ask: it is refused if its question
 asks to buy, sell or move money, and it never sends anything to a large model by itself. A hard
-question waits in the chat for your approval like any other. To run routines without the page open,
+question's answer in the chat has a button to ask the large model. To run routines without the page open,
 schedule `tgagent routines run-due` with Windows Task Scheduler.
 
 ## Agents
@@ -168,8 +168,9 @@ holdings.
 - Before anything could leave, known names, account numbers, PAN, phone numbers, emails and UPI IDs
   are replaced by rules; the small model finds other people's names; a leak check runs on the
   result. If it finds anything, nothing is saved for sending.
-- Sending to a large model is off by default. When on, you still approve each request after
-  seeing exactly what it contains. Every payload is saved in the agent's `outbox` folder.
+- Sending to a large model is off by default. When it's on, a hard question goes to the provider
+  you chose once it has been masked and has passed the leak check; each answer's **Details** show
+  exactly what was sent. Every payload is also saved in the agent's `outbox` folder.
 
 ## Choosing the large model
 
@@ -182,7 +183,7 @@ send it a made-up, already-masked question first.
 | Claude Code | Your Claude subscription | Claude Code installed and signed in |
 | Codex | Your ChatGPT subscription | Codex installed and signed in (`codex login`) |
 
-Masking, the leak check, your approval, restoring names and the number check happen in this tool,
+Masking, the leak check, restoring names and the number check happen in this tool,
 the same way for every provider. The leak check runs a second time on the saved request just
 before it goes out.
 

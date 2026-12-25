@@ -84,7 +84,6 @@ class ClaudeCode(Provider):
                                       + ", ".join([str(x) for x in tools] + [str(m.get("name", m)) if isinstance(m, dict) else str(m) for m in mcps])
                                       + ")")
                 state["checked"] = True
-                report("Claude Code started with no tools. Waiting for its answer…")
             elif t == "assistant":
                 for block in (evt.get("message") or {}).get("content") or []:
                     if isinstance(block, dict) and block.get("type") in TOOL_BLOCKS:

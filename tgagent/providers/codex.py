@@ -66,8 +66,6 @@ class Codex(Provider):
                     raise ToolAttempt(f"it tried to take a step that isn't allowed ({kind})")
                 if t == "item.completed" and kind == "agent_message":
                     state["messages"].append(item.get("text") or "")
-            elif t == "turn.started":
-                report("Codex started. Waiting for its answer…")
             elif t == "turn.completed":
                 state["usage"] = evt.get("usage") or {}
             elif t in ("turn.failed", "error"):

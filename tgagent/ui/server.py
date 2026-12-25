@@ -97,12 +97,19 @@ def do_refresh(conn_id, options, report):
 
 
 def do_ask(question, agent_id, report):
-    report("The small model is reading your question…")
-    return chat.add("ask", question, pipeline.answer(question, agent_id=agent_id or None), agent_choice=agent_id)
+    report("Answering on this PC…")
+    res = pipeline.answer(question, agent_id=agent_id or None)
+    extra = {}
+    lm = paths.load()["large_model"]
+    if res.get("status") == "ready_to_send" and lm["enabled"]:
+        # sending is turned on in Setup: masked, leak-checked and saved, so it goes straight on
+        report(f"Sending to {providers.get(lm['provider']).name}…")
+        extra["sent"] = pipeline.send(res["pending_id"], report)
+    return chat.add("ask", question, res, agent_choice=agent_id, **extra)
 
 
 def do_send(pending_id, report):
-    report("Sending the masked request…")
+    report(f"Sending to {providers.get(paths.load()['large_model']['provider']).name}…")
     res = pipeline.send(pending_id, report)
     item = chat.find_pending(pending_id)
     if item and res.get("status") != "error":

@@ -1,7 +1,7 @@
 """The chat: your questions, the answers, and what your routines found, encrypted on this machine.
 
 Each item is one exchange: the question, which agent you asked (or "any"), the full result,
-and, if you approved a hard question, what the large model sent back. Clearing the chat
+and, for hard questions, what the large model sent back. Clearing the chat
 deletes the file; the activity log keeps its counts-only record.
 """
 from __future__ import annotations
