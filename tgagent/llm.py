@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import audit, paths
+from . import audit, paths, providers
 
 CORE_SYSTEM = (
     "You help a person think through a question about their own data. You see a masked summary: names "
@@ -23,11 +23,13 @@ CORE_SYSTEM = (
 
 
 def build(agent, masked_context: str, masked_question: str) -> dict:
-    cfg = paths.load()
+    """The request exactly as it will go out, to the provider chosen now. Saved before anything is sent."""
+    lm = providers.settings(paths.load())
+    p = providers.get(lm["provider"])
     system = CORE_SYSTEM + (" " + agent.llm_instructions if agent.llm_instructions else "")
-    return {"model": cfg["large_model"]["model"], "system": system,
-            "messages": [{"role": "user", "content": f"<summary>\n{masked_context}\n</summary>\n\n"
-                                                     f"<question>{masked_question}</question>"}]}
+    user = f"<summary>\n{masked_context}\n</summary>\n\n<question>{masked_question}</question>"
+    return {"provider": p.id, "provider_name": p.name, "model": lm["models"].get(p.id) or p.default_model,
+            "system": system, "messages": [{"role": "user", "content": user}]}
 
 
 def save_outbox(agent, payload: dict) -> Path:
@@ -39,33 +41,51 @@ def save_outbox(agent, payload: dict) -> Path:
     return p
 
 
-def send(agent, payload_file: Path) -> dict:
-    """Send one saved payload, exactly as saved. Returns {"text"} or {"error"}."""
-    cfg = paths.load()
-    if not cfg["large_model"].get("enabled"):
-        return {"error": "Sending to a large model is turned off in Settings."}
-    payload = json.loads(payload_file.read_text(encoding="utf-8"))
-    try:
-        import anthropic
-    except ImportError:
-        return {"error": "The Anthropic SDK isn't installed. Install the 'cloud' extra to enable sending."}
-    client = anthropic.Anthropic()
+def _ask(provider, system: str, user: str, model: str, who: str, report) -> dict:
     t0 = time.perf_counter()
     try:
-        resp = client.beta.messages.create(
-            model=payload["model"], max_tokens=16000, system=payload["system"], messages=payload["messages"],
-            output_config={"effort": "high"},
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-        )
-    except anthropic.AuthenticationError:
-        return {"error": "No Claude credentials. Run `ant auth login`, or set ANTHROPIC_API_KEY."}
-    except anthropic.APIStatusError as e:
-        return {"error": f"The API returned an error ({e.status_code})."}
-    except anthropic.APIConnectionError:
-        return {"error": "Couldn't reach the API."}
-    audit.log("sent", agent=agent.ctx.agent_id, file=payload_file.name, model=payload["model"],
-              seconds=round(time.perf_counter() - t0, 1), input_tokens=resp.usage.input_tokens,
-              output_tokens=resp.usage.output_tokens)
-    if resp.stop_reason == "refusal":
-        return {"error": "The model declined this question."}
-    return {"text": "".join(b.text for b in resp.content if b.type == "text")}
+        res = provider.ask(system, user, model, report)
+    except providers.ToolAttempt as e:
+        audit.log("provider_tool_blocked", provider=provider.id, by=who, detail=str(e))
+        return {"error": f"{provider.name} was stopped because {e}. Its answer was discarded. It is only allowed "
+                         "to read the masked text and reply.", "provider": provider.name}
+    except OSError as e:
+        return {"error": f"Couldn't start {provider.name}: {e}", "provider": provider.name}
+    res["provider"] = provider.name
+    res["seconds"] = round(time.perf_counter() - t0, 1)
+    return res
+
+
+def send(agent, payload_file: Path, report=lambda m, f=None: None) -> dict:
+    """Send one saved payload, exactly as saved, to the provider it was prepared for."""
+    if not paths.load()["large_model"].get("enabled"):
+        return {"error": "Sending to a large model is turned off in Settings."}
+    payload = json.loads(payload_file.read_text(encoding="utf-8"))
+    provider = providers.get(payload.get("provider"))
+    report(f"Sending the masked request to {provider.name}…")
+    res = _ask(provider, payload["system"], payload["messages"][0]["content"], payload.get("model", ""),
+               agent.ctx.agent_id, report)
+    usage = res.get("usage") or {}
+    audit.log("sent" if "text" in res else "send_failed", agent=agent.ctx.agent_id, file=payload_file.name,
+              provider=provider.id, model=payload.get("model"), seconds=res.get("seconds"),
+              input_tokens=usage.get("input_tokens"), output_tokens=usage.get("output_tokens"))
+    return res
+
+
+TEST_SYSTEM = "Answer in one short sentence. Keep tokens such as PERSON_1 exactly as given."
+TEST_USER = ("<summary>\nPERSON_1 holds 3 mutual funds and 2 shares. Everything here is made up.\n</summary>\n\n"
+             "<question>How many holdings does PERSON_1 have in total?</question>")
+
+
+def test(provider_id: str, model: str = "", report=lambda m, f=None: None) -> dict:
+    """A made-up, already-masked question, to check a provider works before real use."""
+    provider = providers.get(provider_id)
+    ok, detail = provider.available()
+    if not ok:
+        return {"error": detail, "provider": provider.name}
+    report(f"Asking {provider.name} a made-up question…")
+    res = _ask(provider, TEST_SYSTEM, TEST_USER, model or (provider.default_model if provider.kind == "api" else ""),
+               "test", report)
+    audit.log("provider_tested", provider=provider.id, ok="text" in res, seconds=res.get("seconds"))
+    res["sent"] = TEST_USER
+    return res

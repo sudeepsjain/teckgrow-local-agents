@@ -104,7 +104,7 @@ function chrome() {
   fill("status",
     h("span", {}, h("span", { class: "dot" + (S.plan ? " on" : "") }), S.plan ? S.plan.processor.toUpperCase() + " · " + S.models[S.plan.model].name : "Not set up"),
     h("span", {}, h("span", { class: "dot" + (S.running ? " on" : "") }), S.running ? "Model running" : "Model stopped"),
-    h("span", {}, h("span", { class: "dot" + (S.large_model.enabled ? " on" : "") }), S.large_model.enabled ? "Large model allowed" : "Large model off"));
+    h("span", {}, h("span", { class: "dot" + (S.large_model.enabled ? " on" : "") }), S.large_model.enabled ? "Large model: " + S.large_model.provider_name : "Large model off"));
   for (const b of document.querySelectorAll("#side button")) b.classList.toggle("active", b.dataset.view === (view === "agent" ? "agents" : view));
   $("n-agents").textContent = S.agents.length ? S.agents.length : "";
   $("n-routines").textContent = S.routines.length ? S.routines.length : "";
@@ -233,11 +233,41 @@ function renderSettings() {
   const box = $("settings");
   box.hidden = !S.setup_done;
   if (!S.setup_done) return;
-  box.replaceChildren(h("h2", { text: "Settings" }),
+  const list = h("div", { class: "choice" }, h("div", { class: "msg", text: "Looking for Claude Code and Codex on this PC…" }));
+  const out = h("div");
+  box.replaceChildren(h("h2", { text: "Large model for hard questions" }),
+    h("p", { class: "msg", text: "Hard questions are masked on this PC, checked for leaks and shown to you first. Whichever provider you choose gets only that masked text, and only when you approve it. Names are restored here, and every number in its answer is checked." }),
     h("label", { class: "switch" }, h("input", { type: "checkbox", checked: S.large_model.enabled ? true : null, onchange: async (e) => {
-      await api("/api/settings", { large_model_enabled: e.target.checked }); refresh(); } }),
-      `Allow sending masked questions to ${S.large_model.model}. You still read and approve each one.`),
+      await api("/api/settings", { large_model_enabled: e.target.checked }); S = await api("/api/state"); chrome(); } }),
+      "Allow sending masked questions. You still read and approve each one."),
+    list, out,
+    h("p", { class: "msg", text: "Claude Code and Codex can normally read files and run commands. Here they run with their file, shell, web and MCP tools turned off, in an empty folder, without your own instruction or memory files; if one tries to use a tool anyway, it is stopped and its answer thrown away. This tool reads your files itself and passes on only the masked text." }),
     h("p", { class: "msg", text: "Your data, chat and routines are in " + S.home + ", encrypted for your Windows account." }));
+  api("/api/providers", {}).then(({ providers }) => {
+    list.replaceChildren(...providers.map((p) => providerRow(p, out)));
+  }).catch((e) => { list.replaceChildren(); error(list, e); });
+}
+
+function providerRow(p, out) {
+  const id = "prov-" + p.id;
+  const model = h("input", { type: "text", id: "model-" + p.id, value: p.model || "", placeholder: p.kind === "api" ? "claude-opus-5-5" : "its default model",
+    onchange: async (e) => { if (p.selected) await api("/api/settings", { provider: p.id, model: e.target.value }); } });
+  const test = h("button", { class: "secondary", disabled: p.available ? null : true, onclick: async () => {
+    try {
+      const r = await runJob("/api/providers/test", { id: p.id, model: model.value }, out);
+      out.replaceChildren(r.error ? h("div", { class: "err", text: r.error })
+        : h("div", { class: "why" }, h("strong", { text: `${r.provider} answered in ${r.seconds} s, with no tools: ` }), r.text,
+            h("div", { class: "msg", text: "It was sent this made-up, already-masked question: " + r.sent.replace(/\s+/g, " ") })));
+    } catch (e) { error(out, e); }
+  } }, "Test");
+  return h("label", { for: id, class: p.selected ? "sel" : "" },
+    h("input", { type: "radio", name: "provider", id, value: p.id, checked: p.selected ? true : null, onchange: async () => {
+      await api("/api/settings", { provider: p.id, model: model.value }); S = await api("/api/state"); chrome(); renderSettings(); } }),
+    h("div", { class: "grow" },
+      h("div", { class: "row tight spread" }, h("strong", { text: p.name }), h("span", { class: "badge " + (p.available ? "pass" : "warn"), text: p.available ? "ready" : "not ready" })),
+      h("div", { class: "d", text: "Uses " + p.uses + "." }),
+      h("div", { class: "d", text: p.detail }),
+      h("div", { class: "row tight" }, h("span", { class: "d", text: "Model" }), model, test)));
 }
 
 $("btn-check").addEventListener("click", async () => {
@@ -393,7 +423,7 @@ function markUnchecked(text, unchecked) {
 
 function sentView(s) {
   return h("div", { class: s.status === "error" ? "err" : "answer cloud" },
-    h("div", { class: "tag", text: s.status === "error" ? "Not sent" : "Answer from the large model, names restored here" }),
+    h("div", { class: "tag", text: s.status === "error" ? `Not sent${s.provider ? " to " + s.provider : ""}` : `Answer from ${s.provider || "the large model"}${s.seconds ? " · " + s.seconds + " s" : ""}, names restored here` }),
     s.status === "error" ? h("div", { class: "pre-wrap", text: s.answer }) : markUnchecked(s.answer, s.unchecked || []),
     s.note ? h("p", { class: (s.unchecked || []).length ? "warn" : "msg", text: s.note }) : null,
     s.number_check && s.number_check.length ? h("details", {}, h("summary", { text: "How each number was checked" }),
@@ -432,12 +462,12 @@ function answerView(r, it) {
   const allow = h("label", { class: "switch" }, h("input", { type: "checkbox", checked: S.large_model.enabled ? true : null, onchange: async (e) => {
     await api("/api/settings", { large_model_enabled: e.target.checked });
     S.large_model.enabled = e.target.checked; sendBtn.disabled = !e.target.checked; chrome(); } }),
-    `Allow sending masked questions to ${S.large_model.model}`);
+    `Allow sending masked questions to ${r.payload.provider_name || "the large model"}`);
   const sendRow = h("div", { class: "row" }, sendBtn, S.large_model.enabled ? null : allow);
   return h("div", { class: "answer cloud" },
     h("div", { class: "tag", text: `Needs the large model · ${who} · ${route.escalated_by_rule ? "sent on by a fixed rule" : "the small model judged it hard"} · ${r.seconds} s` }),
     h("p", { text: r.answer }), snapshotNote(r.snapshot, r.agent),
-    h("h3", { text: "Your question, as it would be sent" }), h("pre", { text: r.masked_question }),
+    h("h3", { text: `Your question, as it would be sent to ${r.payload.provider_name || "the large model"}` }), h("pre", { text: r.masked_question }),
     h("h3", { text: "The summary that would go with it" }), h("pre", { text: r.masked_context }),
     h("details", {}, h("summary", { text: "The exact request (also saved in the agent's outbox)" }), h("pre", { text: JSON.stringify(r.payload, null, 2) })),
     h("p", { class: "msg", text: "Leak check: nothing that identifies you was found. Nothing has been sent." }),

@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
@@ -227,14 +228,20 @@ def answer(question: str, agent_id: str | None = None, use_rules: bool = True) -
     return out
 
 
-def send(pending_id: str) -> dict:
+def send(pending_id: str, report=lambda m, f=None: None) -> dict:
     item = PENDING.get(pending_id)
     if not item:
         return {"status": "error", "answer": "That request has expired. Ask the question again."}
     agent = packages.load_agent(item["agent"])
-    res = llm.send(agent, Path(item["file"]))
+    # check again, on exactly what will leave: the saved file is what gets sent
+    payload = json.loads(Path(item["file"]).read_text(encoding="utf-8"))
+    problems = masking.leak_check(payload["messages"][0]["content"], item["vault"], agent.leak_extra)
+    if problems:
+        return {"status": "error", "answer": "Stopped: the saved request now contains something that shouldn't "
+                                             "leave (" + "; ".join(problems) + "). Nothing was sent."}
+    res = llm.send(agent, Path(item["file"]), report)
     if res.get("error"):
-        return {"status": "error", "answer": res["error"]}
+        return {"status": "error", "answer": res["error"], "provider": res.get("provider")}
     PENDING.pop(pending_id, None)
     checks = check_numbers(res["text"], item["given"])
     unchecked = [c["text"] for c in checks if c["status"] == "unchecked"]
@@ -245,6 +252,7 @@ def send(pending_id: str) -> dict:
         note += (" These couldn't be checked, so treat them as the large model's own estimates: "
                  + ", ".join(unchecked) + ".")
     return {"status": "answered_by_large_model", "answer": masking.unmask(res["text"], item["vault"]),
+            "provider": res.get("provider"), "seconds": res.get("seconds"),
             "number_check": checks, "unchecked": unchecked, "note": note}
 
 

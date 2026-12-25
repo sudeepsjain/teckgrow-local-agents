@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 import re
+import sys
 import threading
 import zipfile
 from pathlib import Path
@@ -333,13 +334,13 @@ def test_large_model_numbers_are_checked():
 def test_send_marks_unchecked_numbers(home, monkeypatch, tmp_path):
     from tgagent import llm, masking, pipeline
     f = tmp_path / "req.json"
-    f.write_text("{}")
+    f.write_text(json.dumps({"provider": "claude-api", "system": "S", "messages": [{"role": "user", "content": "PERSON_1"}]}))
     v = masking.Vault()
     v.token("PERSON", "Meera Iyer")
     packages = _install_all()
     pipeline.PENDING["p1"] = {"vault": v, "file": str(f), "agent": "cashflow",
                               "given": "Investments 52.7 MI. My cousin PERSON_1 wants to borrow 1.1 MI."}
-    monkeypatch.setattr(llm, "send", lambda agent, file: {"text": "Lending PERSON_1 1.1 MI leaves 51.6 MI; "
+    monkeypatch.setattr(llm, "send", lambda agent, file, report=None: {"text": "Lending PERSON_1 1.1 MI leaves 51.6 MI; "
                                                                   "returns of 14% are typical."})
     r = pipeline.send("p1")
     assert "Meera Iyer" in r["answer"] and r["unchecked"] == ["14%"]
@@ -585,3 +586,98 @@ def test_model_server_moves_off_a_taken_port(home):
         assert runtime._port_taken(s.getsockname()[1])
         free = runtime._free_port()
         assert free != s.getsockname()[1] and not runtime._port_taken(free)
+
+
+# ---- large-model providers ----------------------------------------------------------------------
+FAKE_CLI = Path(__file__).resolve().parent / "fake_llm_cli.py"
+
+
+def _fake_provider(monkeypatch, tmp_path, pid, mode):
+    from tgagent import providers
+    p = providers.get(pid)
+    real = type(p).command
+    monkeypatch.setattr(type(p), "exe", lambda self: sys.executable)
+    monkeypatch.setattr(type(p), "command", lambda self, *a: [sys.executable, str(FAKE_CLI)] + real(self, *a)[1:])
+    monkeypatch.setattr(type(p), "available", lambda self: (True, "fake"))
+    monkeypatch.setenv("TG_FAKE_MODE", mode)
+    monkeypatch.setenv("TG_FAKE_LOG", str(tmp_path / f"{mode}.json"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-should-not-reach-the-cli")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-should-not-reach-the-cli")
+    return p, tmp_path / f"{mode}.json"
+
+
+def test_claude_code_runs_with_no_tools_and_only_the_masked_text(home, monkeypatch, tmp_path):
+    from tgagent import llm
+    p, log = _fake_provider(monkeypatch, tmp_path, "claude-code", "claude-ok")
+    res = p.ask("SYSTEM", "<question>How many holdings does PERSON_1 have?</question>")
+    assert res["text"] == "PERSON_1 has 5 holdings."
+    seen = json.loads(log.read_text())
+    argv = seen["argv"]
+    assert argv[argv.index("--tools") + 1] == "" and "--strict-mcp-config" in argv and "--disable-slash-commands" in argv
+    assert argv[argv.index("--disallowedTools") + 1] == "mcp__*" and "--no-session-persistence" in argv
+    assert seen["cwd_files"] == []                                   # an empty folder: nothing to read
+    assert seen["stdin"] == "<question>How many holdings does PERSON_1 have?</question>"
+    assert seen["env"]["ANTHROPIC_API_KEY"] is None and seen["env"]["CLAUDECODE"] is None
+    assert seen["env"]["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"     # no CLAUDE.md or memory files added
+    assert "text" in llm.test("claude-code")
+
+
+@pytest.mark.parametrize("mode", ["claude-tools-init", "claude-tool-use"])
+def test_claude_code_is_stopped_if_it_has_or_uses_a_tool(home, monkeypatch, tmp_path, mode):
+    import time as _t
+    from tgagent import audit, llm
+    _fake_provider(monkeypatch, tmp_path, "claude-code", mode)
+    t0 = _t.time()
+    res = llm.test("claude-code")
+    assert "error" in res and "discarded" in res["error"] and "text" not in res
+    assert _t.time() - t0 < 15                                       # stopped, not left to run
+    assert any(e["event"] == "provider_tool_blocked" for e in audit.tail(5))
+
+
+def test_codex_is_read_only_and_stopped_if_it_runs_a_command(home, monkeypatch, tmp_path):
+    import time as _t
+    from tgagent import audit, llm
+    p, log = _fake_provider(monkeypatch, tmp_path, "codex", "codex-ok")
+    res = p.ask("SYSTEM", "USER")
+    assert res["text"] == "PERSON_1 has 5 holdings."
+    seen = json.loads(log.read_text())
+    argv = seen["argv"]
+    assert argv[:2] == ["exec", "--json"] and argv[argv.index("--sandbox") + 1] == "read-only"
+    assert "--ignore-user-config" in argv and "web_search=disabled" in argv and "--ephemeral" in argv
+    assert argv[-1] == "-" and seen["stdin"] == "SYSTEM\n\nUSER" and seen["cwd_files"] == []
+    assert seen["env"]["OPENAI_API_KEY"] is None
+    _fake_provider(monkeypatch, tmp_path, "codex", "codex-command")
+    t0 = _t.time()
+    res = llm.test("codex")
+    assert "discarded" in res["error"] and "command_execution" in res["error"] and _t.time() - t0 < 15
+    assert audit.tail(2)[0]["event"] == "provider_tool_blocked"
+
+
+def test_send_uses_the_provider_shown_and_rechecks_for_leaks(home, monkeypatch, tmp_path):
+    from tgagent import llm, masking, paths, pipeline
+    packages = _install_all()
+    _sample_sources("finance-india")
+    agent = packages.load_agent("portfolio")
+    paths.update(large_model={**paths.load()["large_model"], "enabled": True, "provider": "codex"})
+    payload = llm.build(agent, "PERSON_1 holds 5 funds.", "Should PERSON_1 sell?")
+    assert payload["provider"] == "codex" and payload["provider_name"] == "Codex"
+    _fake_provider(monkeypatch, tmp_path, "codex", "codex-ok")
+    v = masking.Vault()
+    v.secret("Meera Iyer")
+    f = llm.save_outbox(agent, payload)
+    pipeline.PENDING["ok1"] = {"vault": v, "file": f, "agent": "portfolio", "given": "PERSON_1 holds 5 funds."}
+    r = pipeline.send("ok1")
+    assert r["status"] == "answered_by_large_model" and r["provider"] == "Codex" and "5" in r["answer"]
+    # a saved request that now holds a real name is refused at send time
+    bad = {**payload, "messages": [{"role": "user", "content": "Should Meera Iyer sell?"}]}
+    pipeline.PENDING["bad1"] = {"vault": v, "file": llm.save_outbox(agent, bad), "agent": "portfolio", "given": ""}
+    r = pipeline.send("bad1")
+    assert r["status"] == "error" and "Nothing was sent" in r["answer"]
+    assert not (tmp_path / "codex-ok.json").exists() or json.loads((tmp_path / "codex-ok.json").read_text())["stdin"].find("Meera") < 0
+
+
+def test_old_large_model_settings_are_upgraded(home):
+    from tgagent import paths
+    home.CONFIG.write_text(json.dumps({"large_model": {"enabled": True, "model": "claude-opus-5-5"}}))
+    lm = paths.load()["large_model"]
+    assert lm["provider"] == "claude-api" and lm["models"]["claude-api"] == "claude-opus-5-5" and lm["enabled"]

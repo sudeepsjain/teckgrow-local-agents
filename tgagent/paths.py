@@ -45,7 +45,9 @@ DEFAULTS = {
     "flm_port": 52625,
     "server_pid": None,
     "api_key": None,              # llama-server requires it, so other programs can't use the model
-    "large_model": {"enabled": False, "model": "claude-opus-5-5"},
+    # sending masked requests: off until you turn it on; provider: claude-api, claude-code or codex
+    "large_model": {"enabled": False, "provider": "claude-api",
+                    "models": {"claude-api": "claude-opus-5-5", "claude-code": "", "codex": ""}},
 }
 
 
@@ -58,6 +60,8 @@ def load() -> dict:
     cfg = dict(DEFAULTS)
     if CONFIG.exists():
         cfg.update(json.loads(CONFIG.read_text(encoding="utf-8")))
+    from .providers import settings          # 0.2 configs had {"enabled", "model"}
+    cfg["large_model"] = settings(cfg)
     return cfg
 
 

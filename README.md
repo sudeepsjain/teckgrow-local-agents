@@ -97,7 +97,7 @@ models only see records that were already fetched.
 | Agents | **Add an agent** from a downloaded zip: review, then install. Open an agent to try its sample data, add sources (each with its consent), and check and confirm its data. Remove a package. | `tgagent add finance-india-0.2.0.zip`, `tgagent packages sample finance-india`, `tgagent sources add bank-statements --path D:\Statements`, `tgagent data cashflow`, `tgagent correct cashflow 4701e17d --set category=dining` |
 | Routines | A question on a schedule: every day, week or month at a time you choose, asking one agent or any. Run now, pause, delete. | `tgagent routines add --question "What did I spend this month?" --every month --day 31 --at 20:00` |
 | Activity | Every consent, read, routing decision, routine, package added or removed, and sent request. Counts only, never the data. | `tgagent audit` |
-| Setup | The three setup steps again, and whether masked questions may be sent to a large model. | |
+| Setup | The three setup steps again, whether masked questions may be sent to a large model, and which one: Claude API, Claude Code or Codex. | |
 
 **Routines** run while TeckGrow Agents is open. If it was closed at the scheduled time, a routine
 runs once when you next open it, marked late. A routine can only ask: it is refused if its question
@@ -171,6 +171,39 @@ holdings.
 - Sending to a large model is off by default. When on, you still approve each request after
   seeing exactly what it contains. Every payload is saved in the agent's `outbox` folder.
 
+## Choosing the large model
+
+Hard questions can go to one of three providers. Choose one under **Setup**, and use **Test** to
+send it a made-up, already-masked question first.
+
+| Provider | Pays with | Needs |
+|---|---|---|
+| Claude API | API billing on a Claude Console account | `ant auth login`, or `ANTHROPIC_API_KEY` |
+| Claude Code | Your Claude subscription | Claude Code installed and signed in |
+| Codex | Your ChatGPT subscription | Codex installed and signed in (`codex login`) |
+
+Masking, the leak check, your approval, restoring names and the number check happen in this tool,
+the same way for every provider. The leak check runs a second time on the saved request just
+before it goes out.
+
+**This tool reads your files (and, later, email) itself. Claude Code and Codex never do.** Both can
+normally read files and run commands, so each is started for one answer with those abilities off:
+
+- **Claude Code:** `-p --max-turns 1`, `--tools ""` (no built-in tools), `--disallowedTools mcp__*`,
+  `--strict-mcp-config` (no MCP servers or connectors), `--disable-slash-commands`,
+  `--no-session-persistence`, and our own system prompt in place of Claude Code's. Hooks, claude.ai
+  connectors and auto-memory are turned off, and `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` keeps your
+  CLAUDE.md and memory files out. API-key variables are removed, so it uses your subscription.
+- **Codex:** `exec --json --sandbox read-only --ignore-user-config -c web_search=disabled
+  --ephemeral`. Codex has no switch that removes its shell, so the tool watches every step: only
+  thinking and writing the answer are allowed.
+- Both run in a new, empty temporary folder that is deleted afterwards. The masked request arrives
+  on standard input; nothing is written where they could find it.
+- Claude Code's first event lists its tools and MCP servers. If either list isn't empty, it's
+  stopped before it answers. If either program tries to use a tool, read a file, run a command or
+  search the web, it's stopped at once, its answer is thrown away, and the Activity log records
+  `provider_tool_blocked`.
+
 ## Limits of 0.2
 
 - **Package code isn't sandboxed.** The core enforces what an agent receives and which MCP calls
@@ -184,6 +217,11 @@ holdings.
   right, so the check errs towards caution.
 - Each agent lets you correct only the fields its author listed as correctable.
 - Email connectors (for example, CAS statements arriving in Gmail) are planned.
+- Codex support is built from Codex's documentation and tested against a stand-in program; it
+  hasn't been run against a real Codex install yet. Claude Code was tested live.
+- Claude Code still loads your plugins' names (their hooks, skills, commands and MCP servers are
+  turned off). Its stricter `--bare` mode can't be used because it doesn't accept a subscription
+  sign-in.
 - Windows on x64 only. Arm64 and macOS are planned.
 - Only AMD XDNA 2 NPUs are used.
 - Qwen3-1.7B, for PCs with less memory, hasn't been tested by us.

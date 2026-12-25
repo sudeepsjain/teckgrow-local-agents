@@ -23,8 +23,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import (__version__, audit, chat, connections, corrections, hardware, mcp_link, packages, paths, pipeline,
-               plan, routines, runtime, selftest, slm, snapshot)
+from .. import (__version__, audit, chat, connections, corrections, hardware, llm, mcp_link, packages, paths,
+               pipeline, plan, providers, routines, runtime, selftest, slm, snapshot)
 from ..artifacts import MODELS, RUNTIMES
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -103,11 +103,15 @@ def do_ask(question, agent_id, report):
 
 def do_send(pending_id, report):
     report("Sending the masked request…")
-    res = pipeline.send(pending_id)
+    res = pipeline.send(pending_id, report)
     item = chat.find_pending(pending_id)
     if item and res.get("status") != "error":
         chat.update(item["id"], sent=res)
     return res
+
+
+def do_provider_test(pid, model, report):
+    return llm.test(pid, model, report)
 
 
 def do_routine(rid, report):
@@ -210,7 +214,7 @@ def state() -> dict:
         "routines": rts,
         "scheduler": SCHED,
         "expiry_days": list(connections.EXPIRY_DAYS),
-        "large_model": cfg["large_model"],
+        "large_model": {**cfg["large_model"], "provider_name": providers.get(cfg["large_model"]["provider"]).name},
         "agents_page": AGENTS_PAGE,
     }
     if p:
@@ -425,8 +429,20 @@ class Handler(BaseHTTPRequestHandler):
                 lm = paths.load()["large_model"]
                 if "large_model_enabled" in body:
                     lm["enabled"] = bool(body["large_model_enabled"])
+                if body.get("provider") in providers.REGISTRY:
+                    lm["provider"] = body["provider"]
+                if "model" in body:
+                    lm["models"][lm["provider"]] = str(body["model"] or "").strip()[:80]
                 paths.update(large_model=lm)
+                audit.log("settings_changed", large_model=lm["enabled"], provider=lm["provider"])
                 return self._json({"large_model": lm})
+            if p == "/api/providers":
+                return self._json({"providers": providers.listing(paths.load())})
+            if p == "/api/providers/test":
+                pid = body.get("id", "")
+                if pid not in providers.REGISTRY:
+                    return self._json({"error": "Choose a provider."}, 400)
+                return self._json({"job": job(do_provider_test, pid, str(body.get("model") or ""), exclusive=False)})
         except (packages.PackageError, connections.ConnectionError_, mcp_link.NotAllowed, routines.RoutineError,
                 FileNotFoundError, RuntimeError, ValueError) as e:
             return self._json({"error": str(e)}, 400)
