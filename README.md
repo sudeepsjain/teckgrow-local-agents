@@ -58,8 +58,8 @@ the rename) and the Start-menu entry.
   those types, and only from sources whose consent is live. So a new connector feeds the agents you
   already have: add Zerodha's MCP server, and the Portfolio agent sees those holdings with no change.
 - The **orchestrator** is the small model on your PC. It routes each question to the right agent
-  and topic, and decides whether the question is routine (answered locally), hard (masked, then
-  shown to you before it can go to a large model), or a request to act. Requests to act ("Sell 100
+  and topic, and decides whether the question is routine (answered locally), hard (masked and
+  leak-checked, then sent to the large model you chose, if sending is on), or a request to act. Requests to act ("Sell 100
   Infosys", "Transfer ₹5,000") get a plain refusal: *That is outside the authority you gave me.*
   Your sources are read-only, so there is nothing that could act. Rules catch these requests even
   if the small model misses them, and questions about acting ("Should I sell…?") are still answered.
@@ -95,7 +95,7 @@ models only see records that were already fetched.
 | Page | What you do there | Command |
 |---|---|---|
 | Chat | Ask anything. The orchestrator sends it to the right agent, or choose one (or start with `@bills`). Routine questions are answered on the machine; hard ones go, masked, to the large model you chose in Setup, if sending is on; requests to act are refused. Routine results appear here too. The chat is kept encrypted, and you can clear it. | `tgagent ask "What is my net worth?"` |
-| Agents | **Add an agent** from a downloaded zip: review, then install. Open an agent to try its sample data, add sources (each with its consent), and check and confirm its data. Remove a package. | `tgagent add finance-india-0.2.0.zip`, `tgagent packages sample finance-india`, `tgagent sources add bank-statements --path D:\Statements`, `tgagent data cashflow`, `tgagent correct cashflow 4701e17d --set category=dining` |
+| Agents | **Add an agent** from a downloaded zip: review, then install. Open an agent to try its sample data, add sources (each with its consent), and check and confirm its data. Remove a package. | `tgagent add finance-india-0.3.0.zip`, `tgagent packages sample finance-india`, `tgagent sources add bank-statements --path D:\Statements`, `tgagent data cashflow`, `tgagent correct cashflow 4701e17d --set category=dining` |
 | Routines | A question on a schedule: every day, week or month at a time you choose, asking one agent or any. Run now, pause, delete. | `tgagent routines add --question "What did I spend this month?" --every month --day 31 --at 20:00` |
 | Activity | Every consent, read, routing decision, routine, package added or removed, and sent request. Counts only, never the data. | `tgagent audit` |
 | Setup | The three setup steps again, whether masked questions may be sent to a large model, and which one: Claude API, Claude Code or Codex. | |
