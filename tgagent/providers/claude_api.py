@@ -20,14 +20,23 @@ class ClaudeAPI(Provider):
 
     def ask(self, system, user, model="", report=lambda m, f=None: None) -> dict:
         import anthropic
-        client = anthropic.Anthropic()
+        no_creds = {"error": "No Claude API credentials on this PC. Run `ant auth login`, or set ANTHROPIC_API_KEY. "
+                             "Or choose Claude Code under Setup to use your Claude subscription."}
+        try:
+            client = anthropic.Anthropic()
+        except anthropic.AnthropicError:
+            return no_creds
         try:
             resp = client.beta.messages.create(
                 model=model or self.default_model, max_tokens=16000, system=system,
                 messages=[{"role": "user", "content": user}], output_config={"effort": "high"},
                 betas=["server-side-fallback-2026-07-01"], fallbacks="default")
         except anthropic.AuthenticationError:
-            return {"error": "No Claude credentials. Run `ant auth login`, or set ANTHROPIC_API_KEY."}
+            return no_creds
+        except TypeError as e:              # the SDK found no credentials at all
+            if "authentication" in str(e).lower():
+                return no_creds
+            raise
         except anthropic.APIStatusError as e:
             return {"error": f"The API returned an error ({e.status_code})."}
         except anthropic.APIConnectionError:

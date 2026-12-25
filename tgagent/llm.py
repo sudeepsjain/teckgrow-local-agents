@@ -61,6 +61,16 @@ def send(agent, payload_file: Path, report=lambda m, f=None: None) -> dict:
     if not paths.load()["large_model"].get("enabled"):
         return {"error": "Sending to a large model is turned off in Settings."}
     payload = json.loads(payload_file.read_text(encoding="utf-8"))
+    lm = providers.settings(paths.load())
+    if payload.get("provider") != lm["provider"]:
+        # the provider was changed after this was prepared: the text you approved is unchanged,
+        # only where it goes; the saved file is updated so it still shows what was sent, and where
+        provider = providers.get(lm["provider"])
+        audit.log("provider_switched", agent=agent.ctx.agent_id, file=payload_file.name,
+                  was=payload.get("provider"), now=provider.id)
+        payload.update(provider=provider.id, provider_name=provider.name,
+                       model=lm["models"].get(provider.id) or provider.default_model)
+        payload_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     provider = providers.get(payload.get("provider"))
     report(f"Sending the masked request to {provider.name}…")
     res = _ask(provider, payload["system"], payload["messages"][0]["content"], payload.get("model", ""),

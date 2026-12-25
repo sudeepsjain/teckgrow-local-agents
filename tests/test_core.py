@@ -681,3 +681,28 @@ def test_old_large_model_settings_are_upgraded(home):
     home.CONFIG.write_text(json.dumps({"large_model": {"enabled": True, "model": "claude-opus-5-5"}}))
     lm = paths.load()["large_model"]
     assert lm["provider"] == "claude-api" and lm["models"]["claude-api"] == "claude-opus-5-5" and lm["enabled"]
+
+
+def test_send_follows_a_provider_change_made_after_preparing(home, monkeypatch, tmp_path):
+    from tgagent import audit, llm, masking, paths, pipeline
+    packages = _install_all()
+    agent = packages.load_agent("portfolio")
+    paths.update(large_model={**paths.load()["large_model"], "enabled": True, "provider": "claude-api"})
+    f = llm.save_outbox(agent, llm.build(agent, "PERSON_1 holds 5 funds.", "Should PERSON_1 sell?"))
+    paths.update(large_model={**paths.load()["large_model"], "provider": "claude-code"})
+    _fake_provider(monkeypatch, tmp_path, "claude-code", "claude-ok")
+    pipeline.PENDING["sw1"] = {"vault": masking.Vault(), "file": f, "agent": "portfolio", "given": "PERSON_1 holds 5 funds."}
+    r = pipeline.send("sw1")
+    assert r["status"] == "answered_by_large_model" and r["provider"] == "Claude Code"
+    assert json.loads(f.read_text())["provider"] == "claude-code"
+    assert any(e["event"] == "provider_switched" for e in audit.tail(5))
+
+
+def test_claude_api_without_credentials_says_what_to_do(home, monkeypatch):
+    from tgagent import providers
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(home.HOME / "no-ant-profile"))
+    monkeypatch.setenv("HOME", str(home.HOME)); monkeypatch.setenv("USERPROFILE", str(home.HOME))
+    res = providers.get("claude-api").ask("S", "U")
+    assert "error" in res and "Claude Code" in res["error"] and "ant auth login" in res["error"]
