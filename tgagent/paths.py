@@ -2,7 +2,7 @@
 
 Everything stays under one folder in the user's profile (override with TGAGENT_HOME):
 
-    TeckGrowAgents/
+    TeckGrowPrivateAI/          (TeckGrowAgents/ for installs made before the rename)
       config.json        chosen plan, server ports, settings
       runtimes/          llama.cpp and FastFlowLM, as downloaded
       models/            model files (.gguf)
@@ -24,7 +24,10 @@ import json
 import os
 from pathlib import Path
 
-HOME = Path(os.environ.get("TGAGENT_HOME") or Path(os.environ.get("LOCALAPPDATA", Path.home())) / "TeckGrowAgents")
+_LOCAL = Path(os.environ.get("LOCALAPPDATA", Path.home()))
+# installs made before the rename to TeckGrow Private AI live in TeckGrowAgents: keep using it
+HOME = Path(os.environ.get("TGAGENT_HOME") or (_LOCAL / "TeckGrowAgents" if (_LOCAL / "TeckGrowAgents").is_dir()
+                                              and not (_LOCAL / "TeckGrowPrivateAI").exists() else _LOCAL / "TeckGrowPrivateAI"))
 CONFIG = HOME / "config.json"
 RUNTIMES = HOME / "runtimes"
 MODELS = HOME / "models"

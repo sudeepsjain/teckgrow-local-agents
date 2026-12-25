@@ -1,17 +1,18 @@
 <#
 .SYNOPSIS
-  Installs TeckGrow Local Agents for the current Windows user. No administrator rights needed.
+  Installs TeckGrow Private AI for the current Windows user. No administrator rights needed.
 
 .DESCRIPTION
   1. Downloads uv (Astral's Python manager), pinned to one version and checked against its SHA-256.
   2. Uses uv to install a private Python 3.12 and a virtual environment. Your system Python isn't touched.
-  3. Installs the tool and adds TeckGrow Agents to the Start menu.
+  3. Installs the tool and adds TeckGrow Private AI to the Start menu.
   4. Checks your processor, graphics, NPU and memory.
-  5. Opens TeckGrow Agents in your browser, where you install the model and run the self-test.
+  5. Opens TeckGrow Private AI in your browser, where you install the model and run the self-test.
      After that it opens on the chat. Agents are added separately, from the zips published at
      https://github.com/sudeepsjain/teckgrow-agents
 
-  Everything goes into %LOCALAPPDATA%\TeckGrowAgents (or -InstallDir). To remove it, run
+  Everything goes into %LOCALAPPDATA%\TeckGrowPrivateAI (or -InstallDir; an install made before the
+  rename stays in %LOCALAPPDATA%\TeckGrowAgents). To remove it, run
   `tgagent stop` and delete that folder.
 
 .PARAMETER Source
@@ -23,11 +24,17 @@
 [CmdletBinding()]
 param(
   [string]$Source = '',
-  [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'TeckGrowAgents'),
+  [string]$InstallDir = '',
   [switch]$NoLaunch,
   [switch]$NoShortcut
 )
 $ErrorActionPreference = 'Stop'
+if (-not $InstallDir) {
+  # an install made before the rename keeps its folder
+  $Old = Join-Path $env:LOCALAPPDATA 'TeckGrowAgents'
+  $New = Join-Path $env:LOCALAPPDATA 'TeckGrowPrivateAI'
+  $InstallDir = if ((Test-Path $Old) -and -not (Test-Path $New)) { $Old } else { $New }
+}
 $ProgressPreference = 'SilentlyContinue'
 
 # uv 0.14.0, from https://github.com/astral-sh/uv/releases/tag/0.14.0
@@ -86,20 +93,20 @@ if (-not (Test-Path (Join-Path $Venv 'Scripts\python.exe'))) {
   if ($LASTEXITCODE) { throw 'uv could not create the environment.' }
 }
 $Py = Join-Path $Venv 'Scripts\python.exe'
-Step 'Installing TeckGrow Local Agents'
+Step 'Installing TeckGrow Private AI'
 & $Uv pip install --python $Py "$Source[cloud]"
 if ($LASTEXITCODE) { throw 'Installing the tool failed.' }
 $Tg = Join-Path $Venv 'Scripts\tgagent.exe'
 
 # ---- 3. launcher ----------------------------------------------------------------------
-$Launcher = Join-Path $InstallDir 'TeckGrow Agents.cmd'
+$Launcher = Join-Path $InstallDir 'TeckGrow Private AI.cmd'
 @"
 @echo off
 set TGAGENT_HOME=$InstallDir
 "$Tg" ui
 "@ | Set-Content -Path $Launcher -Encoding ascii
 if (-not $NoShortcut) {
-$Menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'TeckGrow Agents.lnk'
+$Menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'TeckGrow Private AI.lnk'
 $sh = (New-Object -ComObject WScript.Shell).CreateShortcut($Menu)
 $sh.TargetPath = $Launcher
 $sh.WorkingDirectory = $InstallDir
@@ -112,8 +119,8 @@ Step 'Checking this machine'
 & $Tg check | Out-Null
 & $Tg status
 Write-Host "`nInstalled in $InstallDir"
-Write-Host "Start it any time from the Start menu: TeckGrow Agents"
+Write-Host "Start it any time from the Start menu: TeckGrow Private AI"
 if (-not $NoLaunch) {
-  Step 'Opening TeckGrow Agents (keep this window open while you use it; routines run while it is open)'
+  Step 'Opening TeckGrow Private AI (keep this window open while you use it; routines run while it is open)'
   & $Tg ui
 }

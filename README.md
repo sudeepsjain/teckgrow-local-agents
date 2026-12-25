@@ -1,4 +1,4 @@
-# TeckGrow Local Agents
+# TeckGrow Private AI
 
 Private agents that run a small language model on your own Windows PC. Your files stay on the
 machine. A large model is on call only for hard questions, if you turn it on, and only ever sees a
@@ -13,23 +13,24 @@ behind the tool's choices.
 Download this repository (**Code → Download ZIP**, then extract it) or clone it:
 
 ```powershell
-git clone https://github.com/sudeepsjain/teckgrow-local-agents.git
-cd teckgrow-local-agents
+git clone https://github.com/sudeepsjain/teckgrow-private-ai.git
+cd teckgrow-private-ai
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
 No administrator rights are needed. The script:
 
 1. downloads [uv](https://github.com/astral-sh/uv) 0.14.0 and checks its SHA-256;
-2. installs a private Python 3.12 and the tool into `%LOCALAPPDATA%\TeckGrowAgents` (your system
+2. installs a private Python 3.12 and the tool into `%LOCALAPPDATA%\TeckGrowPrivateAI` (your system
    Python isn't touched);
-3. adds **TeckGrow Agents** to the Start menu and checks your hardware;
-4. opens TeckGrow Agents in your browser for the last setup steps: the model and the self-test.
+3. adds **TeckGrow Private AI** to the Start menu and checks your hardware;
+4. opens TeckGrow Private AI in your browser for the last setup steps: the model and the self-test.
 
 After that it opens on the chat. Agents are added separately: download a package from
 [TeckGrow agents](https://github.com/sudeepsjain/teckgrow-agents) and add it in the tool.
 
-To remove it: `tgagent stop`, then delete `%LOCALAPPDATA%\TeckGrowAgents` and the Start-menu entry.
+To remove it: `tgagent stop`, then delete `%LOCALAPPDATA%\TeckGrowPrivateAI` (or `TeckGrowAgents`, for an install made before
+the rename) and the Start-menu entry.
 
 ## How it fits together
 
@@ -99,7 +100,7 @@ models only see records that were already fetched.
 | Activity | Every consent, read, routing decision, routine, package added or removed, and sent request. Counts only, never the data. | `tgagent audit` |
 | Setup | The three setup steps again, whether masked questions may be sent to a large model, and which one: Claude API, Claude Code or Codex. | |
 
-**Routines** run while TeckGrow Agents is open. If it was closed at the scheduled time, a routine
+**Routines** run while TeckGrow Private AI is open. If it was closed at the scheduled time, a routine
 runs once when you next open it, marked late. A routine can only ask: it is refused if its question
 asks to buy, sell or move money, and it never sends anything to a large model by itself. A hard
 question's answer in the chat has a button to ask the large model. To run routines without the page open,
@@ -211,7 +212,7 @@ normally read files and run commands, so each is started for one answer with tho
   a connector can make. But a package's own Python could still read other files or use the
   network. Add packages only from a source you trust, and check the SHA-256 the tool shows against
   the one published with the release.
-- Routines run only while TeckGrow Agents is open (or when Windows Task Scheduler runs
+- Routines run only while TeckGrow Private AI is open (or when Windows Task Scheduler runs
   `tgagent routines run-due`).
 - The number check follows one step of arithmetic (a sum, a difference, a share, a monthly
   amount, a half). A figure that needs several steps is highlighted as unchecked even when it's

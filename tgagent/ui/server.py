@@ -1,4 +1,4 @@
-"""TeckGrow Agents in your browser, served on 127.0.0.1 only: setup, then the chat, your agents
+"""TeckGrow Private AI in your browser, served on 127.0.0.1 only: setup, then the chat, your agents
 and your routines. A scheduler thread runs routines while this server is up.
 
 Opening the page needs a one-time token in the URL, which the server swaps for a
@@ -460,7 +460,7 @@ def serve(port: int = 0, open_browser: bool = True) -> None:
     paths.ensure()
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{httpd.server_port}/?t={TOKEN}"
-    print(f"TeckGrow Local Agents is running at:\n  {url}\nKeep this window open. Press Ctrl+C to stop.")
+    print(f"TeckGrow Private AI is running at:\n  {url}\nKeep this window open. Press Ctrl+C to stop.")
     stop = threading.Event()
     threading.Thread(target=scheduler, args=(stop,), daemon=True).start()
     cfg = paths.load()

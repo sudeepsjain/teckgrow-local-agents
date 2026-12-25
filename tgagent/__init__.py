@@ -1,4 +1,4 @@
-"""TeckGrow Local Agents: a small language model and task agents that run on your own machine.
+"""TeckGrow Private AI: a small language model and task agents that run on your own machine.
 
 The core sets up a local model that fits the machine (GPU, NPU or CPU), runs a self-test,
 and acts as the orchestrator. Connectors bring data in from sources you consent to (a folder,

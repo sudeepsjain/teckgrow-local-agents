@@ -922,7 +922,7 @@ function renderRoutines() {
   }
   box.append(h("h2", { text: "New routine" }), routineForm(routineDraft || {}));
   routineDraft = null;
-  box.append(h("p", { class: "msg", text: "Routines run while TeckGrow Agents is open (the Start-menu shortcut keeps it running in its window). If it was closed at the scheduled time, the routine runs once when you next open it, marked late. A routine can only ask: it never sends anything to the large model by itself (a hard question's answer in the chat has a button to ask it), and requests to buy, sell or move money are refused." }));
+  box.append(h("p", { class: "msg", text: "Routines run while TeckGrow Private AI is open (the Start-menu shortcut keeps it running in its window). If it was closed at the scheduled time, the routine runs once when you next open it, marked late. A routine can only ask: it never sends anything to the large model by itself (a hard question's answer in the chat has a button to ask it), and requests to buy, sell or move money are refused." }));
 }
 
 function routineCard(r) {

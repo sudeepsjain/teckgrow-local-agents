@@ -66,7 +66,7 @@ def _auth(url: str, on_login_url):
         on_login_url(u)
         webbrowser.open(u)
 
-    return BrowserAuth("TeckGrow Local Agents",
+    return BrowserAuth("TeckGrow Private AI",
                        store=FileOAuthStore(paths.OAUTH, encryption_key=store.key()),
                        open_url=open_url)
 

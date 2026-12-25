@@ -10,7 +10,7 @@ What a routine can't do:
   - send anything to a large model by itself. A hard question is masked and waits in the chat,
     where its answer has a button to ask the large model.
 
-Routines run while TeckGrow Agents is open. If it was closed at the scheduled time, the
+Routines run while TeckGrow Private AI is open. If it was closed at the scheduled time, the
 routine runs once when you next open it, marked late, rather than once for every time missed.
 """
 from __future__ import annotations

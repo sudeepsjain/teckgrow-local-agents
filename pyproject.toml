@@ -1,7 +1,7 @@
 [project]
-name = "tgagent"
+name = "teckgrow-private-ai"
 version = "0.2.0"
-description = "Private agents that run a small language model on your own Windows PC, with a large model on call only for masked, approved requests."
+description = "Private agents that run a small language model on your own Windows PC, with a large model on call only for masked, leak-checked requests."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

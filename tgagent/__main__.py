@@ -1,4 +1,4 @@
-"""Command line: `tgagent <command>`. Run `tgagent ui` to open TeckGrow Agents in your browser."""
+"""Command line: `tgagent <command>`. Run `tgagent ui` to open TeckGrow Private AI in your browser."""
 from __future__ import annotations
 
 import argparse
@@ -91,7 +91,7 @@ def _main(argv=None) -> int:
     au = sub.add_parser("audit", help="show the recent history of access, routing and sending")
     au.add_argument("-n", type=int, default=30)
     sub.add_parser("config", help="show the settings")
-    u = sub.add_parser("ui", help="open TeckGrow Agents in your browser")
+    u = sub.add_parser("ui", help="open TeckGrow Private AI in your browser")
     u.add_argument("--port", type=int, default=0)
     u.add_argument("--no-browser", action="store_true")
     args = ap.parse_args(argv)
